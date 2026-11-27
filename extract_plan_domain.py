@@ -12,6 +12,7 @@ Usage:
 
 import json
 import os
+import shutil
 import sys
 import time
 from collections import Counter
@@ -28,6 +29,8 @@ def summarise(records):
         'status': dict(Counter(r['status'] for r in records)),
         'rung': dict(Counter(r['fallback_rung'] for r in solved)),
         'rung_0': sum(1 for r in solved if r['fallback_rung'] == 0),
+        'all_observations_explained': sum(1 for r in solved
+                                          if r['all_observations_explained']),
         'val_valid': sum(1 for r in solved if r['val_valid']),
         'val_unavailable': sum(1 for r in solved if r['val_valid'] is None),
         'obs_is_subsequence': sum(1 for r in solved if r['obs_is_subsequence']),
@@ -60,6 +63,8 @@ def do_experiments(base_path, domain_name, observability, options):
             except Exception as error:                    # keep the batch going
                 record = {'instance': filename, 'status': 'ERROR',
                           'error': str(error)}
+            if not options.keep_workdirs:
+                shutil.rmtree(options.workdir, ignore_errors=True)
             record.update(domain=domain_name, observability=obs)
             records.append(record)
             print("=> %s rung=%s length=%s h_c=%s valid=%s"

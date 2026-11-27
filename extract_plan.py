@@ -23,6 +23,7 @@ Usage:
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -37,22 +38,20 @@ FD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # State-equation constraints give flow-consistent counts; the delete-relaxation
 # constraints with time variables and integer auxiliary variables add an
 # ordering and a causal structure over the operators they select.
+RESULT_FILE = 'ocsingleshot_heuristic_result.dat'
+
 DEFAULT_HEURISTICS = ("state_equation_constraints(),"
                       "delete_relaxation_constraints(true,1,1,1,1,1,0)")
 
 
 def find_validator():
     """Locate VAL's Validate binary, or return None if it is not installed."""
-    candidates = [os.environ.get("VAL")]
-    if os.environ.get("VAL"):
-        candidates.append(os.path.join(os.environ["VAL"], "Validate"))
-    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   "../VAL/build/macos64/Release/bin/Validate"))
-    for candidate in candidates:
-        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    from shutil import which
-    return which("Validate")
+    configured = os.environ.get("VAL")
+    if configured:
+        for candidate in (configured, os.path.join(configured, "Validate")):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return shutil.which("Validate")
 
 
 def extract_experiment(archive, workdir):
@@ -64,7 +63,10 @@ def extract_experiment(archive, workdir):
         for member in members:
             if strip:
                 member.name = member.name.split("/", 1)[-1]
-        tar.extractall(workdir)
+        if hasattr(tarfile, 'data_filter'):
+            tar.extractall(workdir, filter='data')
+        else:
+            tar.extractall(workdir)
 
 
 def generate_problem(workdir):
@@ -100,20 +102,25 @@ def run_lp(workdir, options, h_obs=None):
               'lpsolver=%s, mip=%s))'
               % (options.heuristics, options.filter, h_obs,
                  options.solver, 'false' if options.no_mip else 'true'))
+    # A failed run writes no result file, so one left over from an earlier run
+    # in the same directory would be read back as if it were this run's.
+    for stale in (RESULT_FILE, 'output.sas'):
+        if os.path.exists(os.path.join(workdir, stale)):
+            os.remove(os.path.join(workdir, stale))
     command = [sys.executable, os.path.join(FD_PATH, 'fast-downward.py'),
-               '--keep-sas-file', 'domain.pddl', 'problem.pddl',
+               '--keep-sas-file', '--overall-time-limit', '%ds' % options.max_time,
+               'domain.pddl', 'problem.pddl',
                '--translate-options', '--add-implied-preconditions',
                '--keep-unimportant-variables', '--keep-unreachable-facts',
                '--search-options', '--search', search]
     started = time.time()
     with open(os.path.join(workdir, 'fd.log'), 'w') as log:
         returncode = subprocess.call(command, cwd=workdir, stdout=log,
-                                     stderr=subprocess.STDOUT,
-                                     timeout=options.max_time)
+                                     stderr=subprocess.STDOUT)
     result = {'returncode': returncode, 'wall_time': time.time() - started,
               'counts': {}, 'h': None, 'h_c': None, 'lp_time': None}
 
-    resultfile = os.path.join(workdir, 'ocsingleshot_heuristic_result.dat')
+    resultfile = os.path.join(workdir, RESULT_FILE)
     if not os.path.exists(resultfile):
         return result
     with open(resultfile) as counts:
@@ -233,6 +240,7 @@ def extract_plan(archive, options):
                                     max_expansions=options.max_expansions)
     record['sequencing_time'] = time.time() - started
     record['expanded'] = result.expanded
+    record['generated'] = result.generated
     if result.plan is None:
         record['status'] = 'SEQUENCING_FAILED'
         return record
@@ -240,17 +248,21 @@ def extract_plan(archive, options):
     cost = sum(task.by_name[action].cost for action in result.plan)
     write_plan(workdir, result.plan, cost)
     valid, message = validate(workdir)
+    in_order = is_ordered_subsequence(observations, result.plan)
     record.update(status='SOLVED', fallback_rung=result.rung,
                   fallback_rung_name=result.rung_name,
                   plan_length=len(result.plan), plan_cost=cost,
-                  obs_is_subsequence=is_ordered_subsequence(observations,
-                                                            result.plan),
+                  obs_is_subsequence=in_order,
+                  # An observation matching no grounded operator cannot occur
+                  # in any plan, so such an instance is only partly explained.
+                  all_observations_explained=in_order and not unmappable,
                   val_valid=valid, val_message=message,
                   # h_c lower-bounds any observation-respecting plan, so a
-                  # cheaper plan would mean the LP or the sequencer is wrong.
+                  # cheaper plan would mean the LP or the sequencer is wrong,
+                  # and a plan that meets the bound is optimal whichever rung
+                  # produced it.
                   cost_ge_h_c=(lp['h_c'] is None or cost >= lp['h_c']),
-                  certified_optimal=(cost == lp['h_c']
-                                     and result.rung == 0),
+                  certified_optimal=(cost == lp['h_c']),
                   plan=['(%s)' % action for action in result.plan])
     return record
 
@@ -283,6 +295,9 @@ def parse_arguments(argv):
     parser.add_argument('--workdir', default=None,
                         help="working directory (default plan-output/<instance>)")
     parser.add_argument('--json', default=None, help="write the result record here")
+    parser.add_argument('--keep-workdirs', action='store_true',
+                        help="batch runs only: keep each instance's working "
+                             "directory instead of deleting it")
     parser.add_argument('-q', '--quiet', action='store_true',
                         help="print a one-line summary instead of the record")
     return parser.parse_args(argv)

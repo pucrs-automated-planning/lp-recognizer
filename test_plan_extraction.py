@@ -6,8 +6,9 @@ import tempfile
 import unittest
 
 import extract_plan
+from options import Program_Options
 from plan_sequencer import (ALL_OPERATORS, EXACT_COUNTS, sequence,
-                            sequence_with_fallback)
+                            sequence_with_fallback, support_counts)
 from sas_task import Operator, SASTask, parse_sas
 
 EXAMPLE = "experiments/example/example.tar.bz2"
@@ -69,6 +70,14 @@ class TestSequencer(unittest.TestCase):
         self.assertEqual(result.plan, ["o0", "o1", "o2", "o3"])
         self.assertEqual(result.rung, ALL_OPERATORS)
 
+    def test_fractional_counts_round_up(self):
+        # Without MIP an operator may be selected 0.4 times; it must still be
+        # available once, and solver noise must not turn 1 into 2.
+        task = chain_task(2)
+        self.assertEqual(support_counts(task, {"o0": 0.4, "o1": 1.0000001}),
+                         {0: 1, 1: 1})
+        self.assertEqual(support_counts(task, {"o0": 0.0, "o1": 2}), {1: 2})
+
     def test_expansion_limit_is_honoured(self):
         task = chain_task(6)
         counts = {"o%d" % i: 1 for i in range(6)}
@@ -90,6 +99,18 @@ class TestSubsequence(unittest.TestCase):
             ["a", "a"], ["a", "b", "a"]))
         self.assertFalse(extract_plan.is_ordered_subsequence(
             ["a", "a"], ["a", "b", "c"]))
+
+
+class TestObservationLevelOption(unittest.TestCase):
+
+    def test_levels(self):
+        self.assertEqual(Program_Options(['-b']).h_obs, 0)
+        self.assertEqual(Program_Options(['-b', '-o']).h_obs, 1)
+        self.assertEqual(Program_Options(['-b', '--h-obs', '3']).h_obs, 3)
+
+    def test_out_of_range_level_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            Program_Options(['-b', '--h-obs', '4'])
 
 
 class TestEndToEnd(unittest.TestCase):
@@ -114,6 +135,17 @@ class TestEndToEnd(unittest.TestCase):
         self.assertTrue(record['obs_is_subsequence'])
         self.assertTrue(record['cost_ge_h_c'])
         self.assertTrue(os.path.exists(os.path.join(self.workdir, 'plan.txt')))
+
+    @unittest.skipIf(os.environ.get('lpr_solver', 'cplex') != 'cplex',
+                     "integer operator counts require CPLEX; SoPlex has no MIP")
+    def test_failed_lp_does_not_read_stale_counts(self):
+        options = extract_plan.parse_arguments(
+            ['-e', EXAMPLE, '-S', TestEndToEnd.SOLVER,
+             '--workdir', self.workdir])
+        extract_plan.extract_plan(EXAMPLE, options)
+        options.heuristics = "no_such_constraints()"
+        record = extract_plan.extract_plan(EXAMPLE, options)
+        self.assertEqual(record['status'], 'LP_FAILED')
 
     @unittest.skipIf(os.environ.get('lpr_solver', 'cplex') != 'cplex',
                      "integer operator counts require CPLEX; SoPlex has no MIP")

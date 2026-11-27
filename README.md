@@ -165,14 +165,30 @@ reported so an LP-derived plan can be told from a fallback:
 | 2 | `support-unbounded` | operators with count > 0, no limit |
 | 3 | `all-operators` | every grounded operator; the LP only guides the search |
 
-Because `h_c` lower-bounds the cost of any observation-respecting plan, a rung-0 plan whose cost
-equals `h_c` is a certified optimal explanation; the record reports this as `certified_optimal`.
-The record also asserts `cost >= h_c`, which must hold — a cheaper plan would mean the LP or the
-sequencer is wrong.
+Because `h_c` lower-bounds the cost of any observation-respecting plan, a plan whose cost equals
+`h_c` is a certified optimal explanation whichever rung produced it; the record reports this as
+`certified_optimal`. The record also asserts `cost >= h_c`, which must hold — a cheaper plan would
+mean the LP or the sequencer is wrong.
+
+On the last rung the counts no longer restrict the action set, so they steer the search instead:
+each applied operator the LP did not select adds a fixed penalty to the search priority.
+
+An observation that matches no grounded operator cannot occur in any plan. Such observations are
+listed in `unmappable_observations` and left out of the search, and the record then reports
+`all_observations_explained: false`.
+
+This is the problem that Davies et al. address for classical planning, where a logic-based
+Benders decomposition sequences operator counts and feeds a cut back to the LP when they do not
+sequence. The ladder above is a simpler substitute for that feedback loop.
+
+> Toby O. Davies, Adrian R. Pearce, Peter J. Stuckey and Nir Lipovetzky. Sequencing Operator
+> Counts. In *Proceedings of the International Conference on Automated Planning and Scheduling*
+> 25, pages 61-69, 2015. <https://doi.org/10.1609/icaps.v25i1.13727>
 
 #### Results on the dataset
 
-Over 240 instances (12 domains x {optimal, suboptimal} x 5 observability levels x 2 instances),
+In a 240-instance sample taken before the last-rung penalty was added (12 domains x {optimal,
+suboptimal} x 5 observability levels x 2 instances),
 238 were solved, and every plan produced was VAL-valid, contained the observations in order, and
 satisfied `cost >= h_c`. The counts sequenced directly, with no relaxation, in 58% of instances,
 and the rate rises with observability:
@@ -313,14 +329,3 @@ git commit -m "Storing patches to Fast Downward" fd-patch.diff fd-patch-rev.txt
 git push
 ```
 
-### Heuristic values for unsolved LPs
-
-`OCSingleShotHeuristic::compute_heuristic` initialised its results with
-`result = result_c = result_s = 0 / 0`. That is *integer* division by zero, which is undefined
-behaviour and yields `0.0` rather than NaN on the compilers tested, so an LP with no optimal
-solution reported a heuristic value of `0` — the best possible value — instead of NaN. Both
-guards in `Hypothesis.evaluate` (`planner_interface.py`) test for `x < 0` and `x != x`, so
-neither could fire. The patch now uses `std::numeric_limits<double>::quiet_NaN()`.
-
-Fast Downward must be rebuilt for this to take effect (`bash prepare-fd.sh`, or re-apply the
-patch and run `bash rebuild-fd.sh`).
