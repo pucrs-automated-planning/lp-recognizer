@@ -187,19 +187,34 @@ sequence. The ladder above is a simpler substitute for that feedback loop.
 
 #### Results on the dataset
 
-In a 240-instance sample taken before the last-rung penalty was added (12 domains x {optimal,
-suboptimal} x 5 observability levels x 2 instances),
-238 were solved, and every plan produced was VAL-valid, contained the observations in order, and
-satisfied `cost >= h_c`. The counts sequenced directly, with no relaxation, in 58% of instances,
-and the rate rises with observability:
+On the four data sets of the AAAI 2021 paper (8,288 tasks over 12 domains, with a 300 s limit for
+the integer program and 200,000 expansions per rung), every plan produced was VAL-valid, contained
+the observations in order, and satisfied `cost >= h_c`.
 
-| observability | 10% | 30% | 50% | 70% | 100% |
+| data set | tasks | plan found | at rung 0 | certified optimal |
+|---|---|---|---|---|
+| optimal | 1,924 | 100% | 50% | 58% |
+| suboptimal | 1,924 | 100% | 46% | 52% |
+| optimal-old-noisy | 2,220 | 88% | 16% | 19% |
+| suboptimal-old-noisy | 2,220 | 85% | 12% | 15% |
+
+Without noise, the share of tasks whose counts sequence directly rises with observability; with
+noise it does not:
+
+| plan found at rung 0 | 10% | 30% | 50% | 70% | 100% |
 |---|---|---|---|---|---|
-| plan found at rung 0 | 37% | 40% | 46% | 69% | 100% |
+| optimal | 27% | 37% | 52% | 70% | 99% |
+| suboptimal | 30% | 37% | 43% | 56% | 99% |
+| optimal-old-noisy | 16% | 16% | 18% | 16% | 13% |
+| suboptimal-old-noisy | 16% | 15% | 12% | 10% | 9% |
 
-More observations tighten the LP, so its counts more often *are* a plan; at full observability the
-count vector was a valid plan in all 48 instances. The two failures were `logistics` at 10%
-observability, where rung-3 search hit the expansion limit; raising `--max-expansions` solves them.
+More observations tighten the LP, so its counts more often *are* a plan. The one clean task that
+does not sequence at full observability is `depots_p05_hyp-2_full`, whose 10 observations need a
+plan of cost at least 12. All 603 failures are in the noisy sets: in 119 the integer program is
+infeasible (118 of them in `sokoban`), which proves that no plan contains the noisy observations,
+and in 484 the search stopped without a plan, almost always at the expansion limit. A noisy
+observation that names an operator Fast Downward prunes as unreachable is reported in
+`unmappable_observations` and is not required of the plan; this happens in 1,900 noisy tasks.
 
 Integer counts require CPLEX — SoPlex rejects integer variables outright. With `--no-mip` the LP
 relaxation is solved instead and the counts may be fractional, which weakens rung 0 considerably.
