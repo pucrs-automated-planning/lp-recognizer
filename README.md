@@ -149,10 +149,12 @@ Two methods turn the operator counts into a plan, selected with `-m` / `--method
 | `ladder` (default) | relaxes the counts in four rungs | nothing further |
 | `opsearch` | learns a constraint from the failed attempt and solves the integer program again | the CPLEX interactive optimizer |
 | `hybrid` | runs `opsearch` for a bounded time, then `ladder` if it found no plan | the CPLEX interactive optimizer |
+| `segmented` | solves a program with one count vector per gap between observations, and refines it until every gap sequences | the CPLEX interactive optimizer |
 
-Use `ladder` when you need a plan quickly and for every task.
-Use `hybrid` when you also want cheaper plans and more optimality certificates, at seconds instead of milliseconds per task.
-Both methods are described below, followed by a comparison on the dataset.
+Use `segmented` by default when CPLEX is available: on the sample reported below it finds a plan wherever the ladder does, in more noisy tasks, and it proves most of its plans optimal.
+Use `ladder` when you need a plan in milliseconds or have no CPLEX.
+`opsearch` and `hybrid` are kept for comparison.
+The methods are described below, followed by results on the dataset.
 
 #### How it works: the relaxation ladder
 
@@ -237,6 +239,56 @@ The record field `sequencer` says which method produced the plan, and `repair_ou
 > State-Space Search. In *Proceedings of the International Conference on Automated Planning and
 > Scheduling* 30, pages 166-174, 2020. <https://doi.org/10.1609/icaps.v30i1.6658>
 
+#### How it works: segmented operator counting
+
+The program of the two methods above has one count per operator for the whole plan, so it cannot see the order of the observations.
+`--method segmented` (`segmented.py`) cuts the plan at the observations instead.
+With observations `o_1 .. o_k` there are `k + 1` *segments*, and segment `j` holds the operators applied after `o_j` and before `o_{j+1}`.
+The program has two kinds of variables:
+
+```text
+Y[j][o]     how often operator o is applied in segment j
+E[j][v][d]  whether variable v has value d at the end of segment j
+```
+
+Each segment has the net-change (state equation) constraints of Pommerening et al. between the state at its beginning and the state at its end.
+Observation `o_{j+1}` must be applicable at the end of segment `j`, and the next segment begins in the state that `o_{j+1}` produces.
+The goal must hold at the end of the last segment.
+Every plan that contains the observations in order is a solution, so the optimal value is a lower bound on the cost of such a plan.
+The program is built from `output.sas`; only the translator of Fast Downward runs.
+
+A solution says where each operator goes and in which complete state each observation is applied, so every segment is sequenced on its own, towards a known state.
+When all segments sequence, the plan costs exactly the lower bound and is optimal.
+When a segment does not sequence, the program is refined and solved again:
+
+- **Smallest explanation.** The segment is searched again in the projection onto single variables, then pairs, then triples, until one projection already fails.
+- **Conditional constraint.** A solution must then raise the count of an operator that was blocked in that projection, or give one of those variables a different value at the beginning or the end of the segment. This is the generalized landmark constraint of OpSearch, conditioned on the two states and restricted to the variables that explain the failure.
+- **Merge.** When the explanation has several variables, their joint value gets its own net-change constraints in every segment, in the manner of the dynamic merges of Bonet and van den Briel. This removes all solutions that order two operators one way on one variable and the other way on another.
+
+Three primal heuristics give a plan when the segments do not sequence, in this order: following the solution segment by segment with any operator allowed, the relaxation ladder on the counts summed over the segments, and chaining the observations greedily when the program returned no solution in time.
+The best plan is kept as an *incumbent*: the program is then only asked for cheaper solutions, and proving that there is none certifies the incumbent.
+Loops are cut out of a plan that is returned without that proof.
+
+The record reports the outcome in `segmented_outcome`:
+
+| `segmented_outcome` | meaning |
+| --- | --- |
+| `solved` | the plan is proven optimal (`plan_cost` equals `lower_bound`) |
+| `incumbent` | a plan is returned with the best bound proven in the time limit |
+| `infeasible` | the program has no solution, so no plan contains the observations in order |
+| `time-limit` | neither a plan nor a proof in the time limit |
+
+`--segmented-time` (default 30 s) limits the whole method.
+`sequencer` says what produced the plan: `segments`, `repair`, `ladder` or `chain`.
+
+> Florian Pommerening, Gabriele Röger, Malte Helmert and Blai Bonet. LP-Based Heuristics for
+> Cost-Optimal Planning. In *Proceedings of the International Conference on Automated Planning
+> and Scheduling* 24, pages 226-234, 2014. <https://doi.org/10.1609/icaps.v24i1.13621>
+>
+> Blai Bonet and Menkes van den Briel. Flow-Based Heuristics for Optimal Planning: Landmarks
+> and Merges. In *Proceedings of the International Conference on Automated Planning and
+> Scheduling* 24, pages 47-55, 2014. <https://doi.org/10.1609/icaps.v24i1.13643>
+
 #### Results on the dataset
 
 The figures below are for the four data sets of the AAAI 2021 paper over 12 domains, with a 300 s limit for the integer program.
@@ -291,6 +343,24 @@ Times exclude the first solve of the integer program (median 0.2 s).
 
 So the repair loop does not replace the ladder, and `hybrid` is the way to use it.
 `--repair first` was only measured on that sample of 120 tasks, where it solved 11.
+
+`--method segmented` was measured on every tenth task of the four data sets (823 tasks, 30 s limit, three concurrent workers), in the version without the repair and chaining heuristics:
+
+| method | plan found, clean | plan found, noisy | certified optimal, clean | certified optimal, noisy |
+| --- | --- | --- | --- | --- |
+| `segmented` | 100.0% | 91.8% | 97.6% | 86.6% |
+| `ladder` | 100.0% | 84.6% | 54.5% | 16.6% |
+| `opsearch --repair full` | 80.6% | 27.7% | 77.7% | 26.5% |
+
+On this sample `segmented` finds a plan in every task where the ladder does and in 32 more, with a median time of 0.28 s when it returns a plan.
+In 22 of the 36 noisy tasks without a plan the program is infeasible, which proves that no plan contains those observations in order.
+No bound exceeds the cost of a plan known from another method.
+The open cases are long segments in `dwr` and `sokoban`, where the program is slow to solve.
+
+```bash
+./benchmark_segmented.py ../goal-plan-recognition-dataset sample --stride 10 --time-limit 30
+./analyse_segmented.py segmented-output/sample.json compare-output --by-domain
+```
 
 ```bash
 ./compare_methods.py ../goal-plan-recognition-dataset ferry-optimal --time-limit 10
