@@ -5,22 +5,25 @@ Usage:
     ./benchmark_goal_recognition.py <base_path> <tag> [--stride N] [--time-limit S]
         [--workers W] [--only substring]
 
-For every candidate goal of a task, two costs are computed: the cost of a
-cheapest plan for the goal that contains
-the observations in order (segmented.recognise), and the cost of a cheapest
-plan for the goal alone (A* with LM-cut).
+For every candidate goal of a task, three pairs of values are computed, each
+with and without the observations: the operator-counting values h_c and h of
+Santos et al. (2021), the value of one solve of the segmented program, and the
+exact costs (the compiled task with A* and LM-cut, then the segmented method
+when that runs out of time; A* with LM-cut for the goal alone).
 Records go to segmented-output/<tag>.json; analyse_goal_recognition.py scores
 them against the reference sets.
 """
 
 import argparse
 import json
+import math
 import os
 import shutil
 import sys
 import time
 from multiprocessing import Pool
 
+import baseline_compiled
 import extract_plan
 import segmented
 from benchmark_segmented import OUT, tasks
@@ -50,6 +53,17 @@ def cost_of(result):
     return result.lower_bound, False
 
 
+def first_bound(task, observations, workdir, time_limit):
+    """(bound, status) of one solve of the segmented program, without refinement."""
+    program = segmented.build_program(task, observations)
+    solution = segmented.solve_program(program, task, workdir, time_limit=time_limit)
+    if solution.status == 'infeasible':
+        return None, 'infeasible'
+    if solution.bound is None:
+        return None, 'unknown'
+    return (math.ceil(solution.bound - 1e-6) + program.observation_cost, solution.status)
+
+
 def run(item):
     job, obs, archive, tag, time_limit = item
     instance = os.path.basename(archive).replace('.tar.bz2', '')
@@ -69,28 +83,43 @@ def run(item):
             with open(reference) as solution:
                 record['reference'] = [sorted(atoms_of(line.replace(') (', '), (')))
                                        for line in solution if line.strip()]
+        options = extract_plan.parse_arguments(['-e', 'x', '-t', '60', '--no-mip'])
         for atoms in hypotheses:
             entry = {'goal': sorted(atoms)}
             write_problem(workdir, atoms)
-            if not extract_plan.run_translator(workdir):
+            # The recogniser of Santos et al. (2021): operator-counting values
+            # without (h) and with (h_c) the observation counts.
+            lp_started = time.time()
+            lp = extract_plan.run_lp(workdir, options)
+            entry.update(h=lp['h'], h_c=lp['h_c'], time_lp=time.time() - lp_started)
+            if not os.path.exists(os.path.join(workdir, 'output.sas')):
                 entry['error'] = 'translator failed'
                 record['hypotheses'].append(entry)
                 continue
             task = parse_sas(os.path.join(workdir, 'output.sas'))
             observations, unmappable = extract_plan.load_observations(workdir, task)
             entry['unmappable'] = len(unmappable)
-            with_obs = segmented.recognise(task, observations, workdir,
-                                           time_limit=time_limit)
-            entry['cost_obs'], entry['exact_obs'] = cost_of(with_obs)
-            entry['upper_obs'] = with_obs.cost
-            entry['time_obs'] = with_obs.solve_time + with_obs.sequencing_time
-            # The cost of the goal alone comes from an optimal planner: with no
-            # observation the program has a single long segment, its weak spot.
+            # One solve of the segmented program, with and without observations.
+            for key, sequence in (('seg_obs', observations), ('seg', [])):
+                solve_started = time.time()
+                entry[key], entry[key + '_status'] = first_bound(task, sequence, workdir,
+                                                                 time_limit)
+                entry['time_' + key] = time.time() - solve_started
+            # Exact costs: the compiled task first, the segmented method second.
+            exact_started = time.time()
+            cost, status, _ = baseline_compiled.optimal_complying_cost(
+                workdir, observations, max_time=int(time_limit))
+            entry['exact_obs'] = status in ('solved', 'infeasible')
+            entry['cost_obs'] = cost
+            if not entry['exact_obs']:
+                with_obs = segmented.recognise(task, observations, workdir,
+                                               time_limit=time_limit)
+                entry['cost_obs'], entry['exact_obs'] = cost_of(with_obs)
+            entry['time_obs'] = time.time() - exact_started
             planner_started = time.time()
             entry['cost'] = extract_plan.optimal_cost(workdir, max_time=int(6 * time_limit))
             entry['exact'] = entry['cost'] is not None
             entry['time_planner'] = time.time() - planner_started
-            entry['iterations'] = with_obs.iterations
             record['hypotheses'].append(entry)
     except Exception as error:                        # keep the batch going
         record['error'] = repr(error)
