@@ -791,6 +791,17 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         solve_limit = max(5.0, time_limit / 3.0)
 
     def finish(status):
+        nonlocal incumbent
+        if incumbent is None and repair and status != 'infeasible':
+            # Nothing to return yet: chain the observations greedily.
+            chain_started = time.time()
+            chained, expanded = repair_solution(task, observations, None,
+                                                4 * repair_expansions)
+            result.expanded += expanded
+            result.fallback_time += time.time() - chain_started
+            if chained is not None:
+                incumbent = (sum(task.by_name[name].cost for name in chained),
+                             chained, 'chain')
         if incumbent is not None:
             result.cost, result.plan, result.source = incumbent
             if result.lower_bound is None or result.cost > result.lower_bound:
@@ -848,16 +859,6 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         if solution.status == 'infeasible':
             return finish('infeasible')
         if solution.counts is None:
-            if repair and incumbent is None:
-                # No solution to follow: chain the observations greedily.
-                fallback_started = time.time()
-                chained, expanded = repair_solution(task, observations, None,
-                                                    4 * repair_expansions)
-                result.expanded += expanded
-                result.fallback_time += time.time() - fallback_started
-                if chained is not None:
-                    incumbent = (sum(task.by_name[name].cost for name in chained),
-                                 chained, 'chain')
             return finish('time-limit')
 
         sequencing_started = time.time()
