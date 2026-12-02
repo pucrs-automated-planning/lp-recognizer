@@ -96,6 +96,22 @@ def generate_problem(workdir):
     return atoms
 
 
+def run_translator(workdir, max_time=300):
+    """Ground the task with Fast Downward's translator only; writes output.sas."""
+    sas = os.path.join(workdir, 'output.sas')
+    if os.path.exists(sas):
+        os.remove(sas)
+    command = [sys.executable, os.path.join(FD_PATH, 'fast-downward.py'),
+               '--translate', '--keep-sas-file',
+               '--translate-time-limit', '%ds' % max_time,
+               'domain.pddl', 'problem.pddl',
+               '--translate-options', '--add-implied-preconditions',
+               '--keep-unimportant-variables', '--keep-unreachable-facts']
+    with open(os.path.join(workdir, 'translate.log'), 'w') as log:
+        subprocess.call(command, cwd=workdir, stdout=log, stderr=subprocess.STDOUT)
+    return os.path.exists(sas)
+
+
 def run_lp(workdir, options, h_obs=None):
     """Run the single-shot operator-counting heuristic and parse its output.
 
