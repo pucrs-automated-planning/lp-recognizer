@@ -543,6 +543,142 @@ def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
     return chosen[:limit]
 
 
+def repair_segment(task, state, counts, target, partial, max_expansions=20000,
+                   weight=3, penalty=2):
+    """Reach the end of a segment with any operators, preferring the counted ones.
+
+    The search goes from ``state`` to the complete state ``target``; every
+    operator is allowed, and applying one beyond its count adds ``penalty`` to
+    the priority of the node. When ``target`` is not reached within the limit,
+    the first node that satisfies ``partial`` (the conditions the next
+    observation or the goal needs) is returned instead; with ``target`` None
+    the search stops at that node. Returns (plan, state, expanded), with a plan
+    of None on failure.
+    """
+    def satisfies(current):
+        return all(current[var] == value for var, value in partial)
+
+    if target is None:
+        def distance(current):
+            return sum(1 for var, value in partial if current[var] != value)
+    else:
+        def distance(current):
+            return sum(1 for a, b in zip(current, target) if a != b)
+
+    best_cost = {state: 0}
+    parent = {state: None}
+    used = {state: {}}
+    tie = itertools.count()
+    queue = [(weight * distance(state), next(tie), 0, 0, state)]
+    expanded = 0
+    fallback = None
+    while queue and expanded < max_expansions:
+        _, _, cost, excess, current = heapq.heappop(queue)
+        if best_cost[current] < cost:
+            continue
+        expanded += 1
+        if fallback is None and satisfies(current):
+            fallback = current
+            if target is None:
+                break
+        if current == target:
+            fallback = current
+            break
+        applied = used[current]
+        for operator in task.operators:
+            if not operator.applicable(current):
+                continue
+            successor = operator.apply(current)
+            successor_cost = cost + operator.cost
+            if best_cost.get(successor, math.inf) <= successor_cost:
+                continue
+            over = applied.get(operator.index, 0) >= counts.get(operator.index, 0)
+            best_cost[successor] = successor_cost
+            parent[successor] = (current, operator.name)
+            successor_used = dict(applied)
+            successor_used[operator.index] = applied.get(operator.index, 0) + 1
+            used[successor] = successor_used
+            successor_excess = excess + (1 if over else 0)
+            heapq.heappush(queue, (successor_cost + weight * distance(successor)
+                                   + penalty * successor_excess, next(tie),
+                                   successor_cost, successor_excess, successor))
+    if fallback is None:
+        return None, None, expanded
+    plan, node = [], fallback
+    while parent[node] is not None:
+        node, name = parent[node]
+        plan.append(name)
+    plan.reverse()
+    return plan, fallback, expanded
+
+
+def repair_solution(task, observations, solution=None, max_expansions=20000):
+    """A complying plan that follows a solution segment by segment.
+
+    Each segment is searched on its own, towards the state the solution gives
+    for its end, so the plan stays close to the solution even where the counts
+    do not sequence. Returns (plan, expanded); the plan is None when a segment
+    cannot be completed. Without a solution, each segment only aims at the
+    conditions of the next observation, and at the goal in the last one.
+    """
+    state = task.init
+    plan = []
+    total = 0
+    for segment in range(len(observations) + 1):
+        if segment < len(observations):
+            operator = task.by_name[observations[segment]]
+            partial = preconditions(operator)
+        else:
+            operator, partial = None, task.goal
+        counts = solution.counts[segment] if solution is not None else {}
+        target = solution.states[segment] if solution is not None else None
+        piece, state, expanded = repair_segment(task, state, counts, target, partial,
+                                                max_expansions)
+        total += expanded
+        if piece is None:
+            return None, total
+        plan += piece
+        if operator is not None:
+            plan.append(operator.name)
+            state = operator.apply(state)
+    return plan, total
+
+
+def contains_in_order(plan, observations):
+    remaining = iter(plan)
+    return all(any(action == observation for action in remaining)
+               for observation in observations)
+
+
+def shorten(task, plan, observations):
+    """Cut loops out of a plan while it still contains the observations.
+
+    Whenever the same state occurs twice, the actions in between can go,
+    provided the observations remain an ordered subsequence of what is left.
+    The longest such cut is taken first, and the process repeats.
+    """
+    plan = list(plan)
+    while True:
+        states = [task.init]
+        for name in plan:
+            states.append(task.by_name[name].apply(states[-1]))
+        positions = {}
+        for position, state in enumerate(states):
+            positions.setdefault(state, []).append(position)
+        best = None
+        for where in positions.values():
+            for a in range(len(where)):
+                for b in range(len(where) - 1, a, -1):
+                    if best is not None and where[b] - where[a] <= best[1] - best[0]:
+                        break
+                    if contains_in_order(plan[:where[a]] + plan[where[b]:], observations):
+                        best = (where[a], where[b])
+                        break
+        if best is None:
+            return plan
+        plan = plan[:best[0]] + plan[best[1]:]
+
+
 @dataclass
 class SegmentedResult:
     plan: list = None
@@ -559,7 +695,7 @@ class SegmentedResult:
     iterations: int = 0
     cuts: int = 0
     merges: list = field(default_factory=list)
-    source: str = None              # 'segments' or 'ladder': what produced the plan
+    source: str = None              # 'segments', 'repair' or 'ladder'
     fallback_time: float = 0.0
 
 
@@ -594,11 +730,12 @@ def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars
     return rows, binaries
 
 
-def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
+def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
               max_expansions=20000, max_iterations=500, prevail_support=True,
               gap=0.0, threads=1, refine=True, explain=True, merge=True,
               merge_limit=300, merges=(), fallback=True,
-              fallback_expansions=200000, explanations=1):
+              fallback_expansions=50000, explanations=1, merge_budget=40000,
+              repair=True, repair_expansions=5000):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -610,9 +747,11 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
     merged (``merge``), which strengthens every segment. The lower bound stays
     valid throughout, so a plan whose cost equals it is optimal.
 
-    With ``fallback``, the first solution that does not sequence is handed to
-    the relaxation ladder of plan_sequencer, summed over its segments. A plan
-    found that way is kept as the incumbent: the program is then only asked for
+    A solution that does not sequence is still followed segment by segment,
+    with any operator allowed (``repair``), which usually gives a plan a little
+    above the bound. With ``fallback``, the first such solution is also handed
+    to the relaxation ladder of plan_sequencer, summed over its segments, when
+    the repair finds no plan. A plan found either way is kept as the incumbent: the program is then only asked for
     cheaper solutions, and proving that there is none certifies the incumbent.
     The status is 'solved' for a plan proven optimal and 'incumbent' for a
     plan returned without that proof.
@@ -621,10 +760,17 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
     started = time.time()
     incumbent = None                # (cost, plan, source)
     tried_fallback = False
+    merged_size = 0
+    if solve_limit is None:
+        # Leave time to repair and refine a solution of a solve that is cut short.
+        solve_limit = max(5.0, time_limit / 3.0)
 
     def finish(status):
         if incumbent is not None:
             result.cost, result.plan, result.source = incumbent
+            if result.lower_bound is None or result.cost > result.lower_bound:
+                result.plan = shorten(task, result.plan, observations)
+                result.cost = sum(task.by_name[name].cost for name in result.plan)
             proven = result.lower_bound is not None and result.cost <= result.lower_bound
             result.status = 'solved' if proven else 'incumbent'
         else:
@@ -653,8 +799,12 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
         if remaining <= 1.0:
             return finish('time-limit')
         cutoff = None if incumbent is None else incumbent[0] - observed_cost - 1
+        # Without a plan yet, a solve that is cut short leaves nothing to work
+        # with, so the first one may use most of the time.
+        limit = solve_limit if incumbent is not None else max(solve_limit,
+                                                              0.6 * time_limit)
         solution = solve_program(program, task, workdir, gap=gap, threads=threads,
-                                 time_limit=min(solve_limit, remaining), cutoff=cutoff)
+                                 time_limit=min(limit, remaining), cutoff=cutoff)
         result.solves += 1
         result.solve_time += solution.time
         bound = None
@@ -670,6 +820,16 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
         if solution.status == 'infeasible':
             return finish('infeasible')
         if solution.counts is None:
+            if repair and incumbent is None:
+                # No solution to follow: chain the observations greedily.
+                fallback_started = time.time()
+                chained, expanded = repair_solution(task, observations, None,
+                                                    4 * repair_expansions)
+                result.expanded += expanded
+                result.fallback_time += time.time() - fallback_started
+                if chained is not None:
+                    incumbent = (sum(task.by_name[name].cost for name in chained),
+                                 chained, 'chain')
             return finish('time-limit')
 
         sequencing_started = time.time()
@@ -701,7 +861,19 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
             if result.lower_bound is not None and incumbent[0] <= result.lower_bound:
                 return finish('solved')
             continue                # a solution of a solve cut short by its limit
-        if fallback and incumbent is None and not tried_fallback:
+        if repair and incumbent is None:
+            fallback_started = time.time()
+            repaired, expanded = repair_solution(task, observations, solution,
+                                                 repair_expansions)
+            result.expanded += expanded
+            result.fallback_time += time.time() - fallback_started
+            if repaired is not None:
+                cost = sum(task.by_name[name].cost for name in repaired)
+                if incumbent is None or cost < incumbent[0]:
+                    incumbent = (cost, repaired, 'repair')
+                if result.lower_bound is not None and incumbent[0] <= result.lower_bound:
+                    return finish('solved')
+        if fallback and not tried_fallback:
             tried_fallback = True
             fallback_started = time.time()
             summed = {}
@@ -717,8 +889,9 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
             result.fallback_time += time.time() - fallback_started
             if ladder.plan is not None:
                 cost = sum(task.by_name[name].cost for name in ladder.plan)
-                incumbent = (cost, ladder.plan, 'ladder')
-                if result.lower_bound is not None and cost <= result.lower_bound:
+                if incumbent is None or cost < incumbent[0]:
+                    incumbent = (cost, ladder.plan, 'ladder')
+                if result.lower_bound is not None and incumbent[0] <= result.lower_bound:
                     return finish('solved')
         if not refine:
             return finish('segment-failed')
@@ -751,9 +924,14 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
                 joint = 1
                 for var in attempt.variables:
                     joint *= domain[var]
+                size = joint * (len(observations) + 1) * (1 + sum(
+                    1 for operator in task.operators
+                    if any(var in attempt.variables for _, var, _, _ in operator.effects)))
                 if (merge and 1 < len(attempt.variables) and joint <= merge_limit
-                        and attempt.variables not in merges):
+                        and attempt.variables not in merges
+                        and merged_size + size <= merge_budget * 20):
                     merges.append(attempt.variables)
+                    merged_size += size
         result.sequencing_time += time.time() - sequencing_started
         result.merges = [list(m) for m in merges]
         if not added:

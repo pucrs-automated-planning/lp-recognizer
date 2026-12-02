@@ -6,7 +6,7 @@ import unittest
 from master_problem import find_cplex
 from sas_task import Operator, SASTask
 from segmented import (build_program, conditional_cut, explain_failure, recognise,
-                       sequence_segment)
+                       sequence_segment, shorten)
 from test_plan_extraction import chain_task
 
 
@@ -56,6 +56,24 @@ class TestSegment(unittest.TestCase):
         self.assertEqual(binaries, ['ct_0'])
         self.assertIn('s0_0_2', rows[-1])
         self.assertIn('s0_1_2', rows[-1])
+
+
+class TestShorten(unittest.TestCase):
+
+    def toggle_task(self):
+        operators = [Operator("on", [], [([], 0, 0, 1)], 1, 0),
+                     Operator("off", [], [([], 0, 1, 0)], 1, 1),
+                     Operator("go", [(0, 1)], [([], 1, 0, 1)], 1, 2)]
+        return SASTask(["switch", "done"], [["0", "1"]] * 2, (0, 0), [(1, 1)], operators)
+
+    def test_loop_without_observations_is_cut(self):
+        task = self.toggle_task()
+        self.assertEqual(shorten(task, ["on", "off", "on", "go"], []), ["on", "go"])
+
+    def test_loop_with_an_observation_is_kept(self):
+        task = self.toggle_task()
+        plan = ["on", "off", "on", "go"]
+        self.assertEqual(shorten(task, plan, ["off"]), plan)
 
 
 class TestProgram(unittest.TestCase):
