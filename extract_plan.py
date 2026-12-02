@@ -113,6 +113,21 @@ def run_translator(workdir, max_time=300):
     return os.path.exists(sas)
 
 
+def optimal_cost(workdir, max_time=300):
+    """Cost of an optimal plan for problem.pddl, with A* and LM-cut.
+
+    Returns None when no plan exists or the search ran out of time.
+    """
+    command = [sys.executable, os.path.join(FD_PATH, 'fast-downward.py'),
+               '--overall-time-limit', '%ds' % max_time, '--plan-file', 'optimal_plan',
+               'domain.pddl', 'problem.pddl', '--search', 'astar(lmcut())']
+    completed = subprocess.run(command, cwd=workdir, capture_output=True, text=True)
+    for line in completed.stdout.splitlines():
+        if 'Plan cost:' in line:
+            return int(line.split('Plan cost:')[1].split()[0])
+    return None
+
+
 def run_lp(workdir, options, h_obs=None):
     """Run the single-shot operator-counting heuristic and parse its output.
 

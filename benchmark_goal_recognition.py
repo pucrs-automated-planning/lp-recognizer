@@ -5,9 +5,10 @@ Usage:
     ./benchmark_goal_recognition.py <base_path> <tag> [--stride N] [--time-limit S]
         [--workers W] [--only substring]
 
-For every candidate goal of a task, two costs are computed with
-segmented.recognise: the cost of a cheapest plan for the goal that contains
-the observations in order, and the cost of a cheapest plan for the goal alone.
+For every candidate goal of a task, two costs are computed: the cost of a
+cheapest plan for the goal that contains
+the observations in order (segmented.recognise), and the cost of a cheapest
+plan for the goal alone (A* with LM-cut).
 Records go to segmented-output/<tag>.json; analyse_goal_recognition.py scores
 them against the reference sets.
 """
@@ -80,12 +81,16 @@ def run(item):
             entry['unmappable'] = len(unmappable)
             with_obs = segmented.recognise(task, observations, workdir,
                                            time_limit=time_limit)
-            alone = segmented.recognise(task, [], workdir, time_limit=time_limit)
             entry['cost_obs'], entry['exact_obs'] = cost_of(with_obs)
-            entry['cost'], entry['exact'] = cost_of(alone)
             entry['upper_obs'] = with_obs.cost
-            entry['upper'] = alone.cost
-            entry['iterations'] = (with_obs.iterations, alone.iterations)
+            entry['time_obs'] = with_obs.solve_time + with_obs.sequencing_time
+            # The cost of the goal alone comes from an optimal planner: with no
+            # observation the program has a single long segment, its weak spot.
+            planner_started = time.time()
+            entry['cost'] = extract_plan.optimal_cost(workdir, max_time=int(6 * time_limit))
+            entry['exact'] = entry['cost'] is not None
+            entry['time_planner'] = time.time() - planner_started
+            entry['iterations'] = with_obs.iterations
             record['hypotheses'].append(entry)
     except Exception as error:                        # keep the batch going
         record['error'] = repr(error)
