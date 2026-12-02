@@ -38,7 +38,7 @@ def main():
         other = reference.get((record['job'], record['instance']), {})
         methods = other.get('methods') or {}
         ladder, full = methods.get('ladder'), methods.get('opsearch-full')
-        solved = record.get('status') == 'solved'
+        solved = record.get('cost') is not None
         if solved and not (record.get('val_valid') and record.get('complies')):
             problems.append(('INVALID PLAN', record['job'], record['instance']))
         known = [m['plan_cost'] for m in (ladder, full) if ok(m)]

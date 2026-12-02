@@ -34,6 +34,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from master_problem import find_cplex
+from plan_sequencer import sequence_with_fallback
 
 
 class Unsupported(Exception):
@@ -346,8 +347,12 @@ class Solution:
 
 
 def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
-                  cplex=None, name='segmented'):
-    """Solve with the CPLEX interactive optimizer and read the solution back."""
+                  cplex=None, name='segmented', cutoff=None):
+    """Solve with the CPLEX interactive optimizer and read the solution back.
+
+    With ``cutoff`` only solutions of at most that objective value are wanted;
+    the status is 'infeasible' when there is none.
+    """
     cplex = cplex or find_cplex()
     lp_path = os.path.join(workdir, name + '.lp')
     sol_path = os.path.join(workdir, name + '.sol')
@@ -359,8 +364,10 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
     commands = ['read %s.lp' % name, 'set threads %d' % threads,
                 'set timelimit %g' % time_limit,
                 'set mip tolerances mipgap %g' % gap,
-                'set mip tolerances absmipgap 0', 'optimize',
-                'write %s.sol' % name, 'quit']
+                'set mip tolerances absmipgap 0']
+    if cutoff is not None:
+        commands.append('set mip tolerances uppercutoff %g' % (cutoff + 0.5))
+    commands += ['optimize', 'write %s.sol' % name, 'quit']
     started = time.time()
     with open(log_path, 'w') as log:
         subprocess.call([cplex, '-c'] + commands, cwd=workdir, stdout=log,
@@ -375,7 +382,7 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
     if 'No file read' in text or 'CPLEX Error  16' in text or 'CPLEX Error  14' in text:
         raise RuntimeError("CPLEX could not read %s; see %s" % (lp_path, log_path))
     if not os.path.exists(sol_path):
-        proven = 'infeasible' in text.lower() and 'Time limit exceeded' not in text
+        proven = 'Time limit exceeded' not in text
         return Solution('infeasible' if proven else 'unknown', bound=bound, time=elapsed)
 
     root = ET.parse(sol_path).getroot()
@@ -537,6 +544,8 @@ class SegmentedResult:
     iterations: int = 0
     cuts: int = 0
     merges: list = field(default_factory=list)
+    source: str = None              # 'segments' or 'ladder': what produced the plan
+    fallback_time: float = 0.0
 
 
 def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars):
@@ -573,7 +582,8 @@ def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars
 def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
               max_expansions=20000, max_iterations=500, prevail_support=True,
               gap=0.0, threads=1, refine=True, explain=True, merge=True,
-              merge_limit=300, merges=()):
+              merge_limit=300, merges=(), fallback=True,
+              fallback_expansions=200000):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -584,9 +594,28 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
     several variables and at most ``merge_limit`` joint values, it is also
     merged (``merge``), which strengthens every segment. The lower bound stays
     valid throughout, so a plan whose cost equals it is optimal.
+
+    With ``fallback``, the first solution that does not sequence is handed to
+    the relaxation ladder of plan_sequencer, summed over its segments. A plan
+    found that way is kept as the incumbent: the program is then only asked for
+    cheaper solutions, and proving that there is none certifies the incumbent.
+    The status is 'solved' for a plan proven optimal and 'incumbent' for a
+    plan returned without that proof.
     """
     result = SegmentedResult()
     started = time.time()
+    incumbent = None                # (cost, plan, source)
+    tried_fallback = False
+
+    def finish(status):
+        if incumbent is not None:
+            result.cost, result.plan, result.source = incumbent
+            proven = result.lower_bound is not None and result.cost <= result.lower_bound
+            result.status = 'solved' if proven else 'incumbent'
+        else:
+            result.status = status
+        return result
+
     extra_rows, extra_binaries = [], []
     merges = [tuple(m) for m in merges]
     domain = [len(names) for names in task.fact_names]
@@ -607,23 +636,26 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
         result.rows, result.columns = program.rows, program.columns
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
-            result.status = 'time-limit'
-            break
+            return finish('time-limit')
+        cutoff = None if incumbent is None else incumbent[0] - observed_cost - 1
         solution = solve_program(program, task, workdir, gap=gap, threads=threads,
-                                 time_limit=min(solve_limit, remaining))
+                                 time_limit=min(solve_limit, remaining), cutoff=cutoff)
         result.solves += 1
         result.solve_time += solution.time
-        if solution.bound is not None:
+        bound = None
+        if solution.status == 'infeasible' and incumbent is not None:
+            bound = float(incumbent[0])     # nothing cheaper than the incumbent
+        elif solution.bound is not None:
             # Costs are integers, so the bound can be rounded up.
             bound = float(math.ceil(solution.bound + observed_cost - 1e-6))
-            if result.lower_bound is None or bound > result.lower_bound:
-                result.lower_bound = bound
+            if incumbent is not None:
+                bound = min(bound, float(incumbent[0]))
+        if bound is not None and (result.lower_bound is None or bound > result.lower_bound):
+            result.lower_bound = bound
         if solution.status == 'infeasible':
-            result.status = 'infeasible'
-            break
+            return finish('infeasible')
         if solution.counts is None:
-            result.status = 'time-limit'
-            break
+            return finish('time-limit')
 
         sequencing_started = time.time()
         plan = []
@@ -648,13 +680,33 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
                 plan.append(observations[segment])
         if not failures:
             result.sequencing_time += time.time() - sequencing_started
-            result.plan = plan
-            result.cost = sum(task.by_name[name].cost for name in plan)
-            result.status = 'solved'
-            break
+            cost = sum(task.by_name[name].cost for name in plan)
+            if incumbent is None or cost < incumbent[0]:
+                incumbent = (cost, plan, 'segments')
+            if result.lower_bound is not None and incumbent[0] <= result.lower_bound:
+                return finish('solved')
+            continue                # a solution of a solve cut short by its limit
+        if fallback and incumbent is None and not tried_fallback:
+            tried_fallback = True
+            fallback_started = time.time()
+            summed = {}
+            for segment_counts in solution.counts:
+                for index, count in segment_counts.items():
+                    name = task.operators[index].name
+                    summed[name] = summed.get(name, 0) + count
+            for name in observations:
+                summed[name] = summed.get(name, 0) + 1
+            ladder = sequence_with_fallback(task, summed, observations,
+                                            max_expansions=fallback_expansions)
+            result.expanded += ladder.expanded
+            result.fallback_time += time.time() - fallback_started
+            if ladder.plan is not None:
+                cost = sum(task.by_name[name].cost for name in ladder.plan)
+                incumbent = (cost, ladder.plan, 'ladder')
+                if result.lower_bound is not None and cost <= result.lower_bound:
+                    return finish('solved')
         if not refine:
-            result.status = 'segment-failed'
-            break
+            return finish('segment-failed')
         added = 0
         for segment, attempt, begin in failures:
             end = solution.states[segment]
@@ -691,9 +743,6 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
         result.sequencing_time += time.time() - sequencing_started
         result.merges = [list(m) for m in merges]
         if not added:
-            result.status = 'segment-unproven' if unproven else 'segment-failed'
-            break
+            return finish('segment-unproven' if unproven else 'segment-failed')
         if result.iterations >= max_iterations:
-            result.status = 'iteration-limit'
-            break
-    return result
+            return finish('iteration-limit')

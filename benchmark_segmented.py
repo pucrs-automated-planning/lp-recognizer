@@ -80,7 +80,9 @@ def run(item):
                       solve_time=result.solve_time,
                       sequencing_time=result.sequencing_time,
                       expanded=result.expanded, rows=result.rows,
-                      columns=result.columns, fallback=getattr(result, 'fallback', None))
+                      columns=result.columns, cuts=result.cuts,
+                      merges=len(result.merges), source=result.source,
+                      fallback_time=result.fallback_time)
         if result.plan is not None:
             extract_plan.write_plan(workdir, result.plan, result.cost)
             valid, _ = extract_plan.validate(workdir)
