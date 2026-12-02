@@ -108,7 +108,7 @@ def main(argv):
     parser.add_argument('--stride', type=int, default=10)
     parser.add_argument('--offset', type=int, default=0)
     parser.add_argument('--time-limit', type=float, default=30.0)
-    parser.add_argument('--workers', type=int, default=3)
+    parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--only', default=None)
     parser.add_argument('settings', nargs='*')
     arguments = parser.parse_args(argv)
@@ -120,8 +120,29 @@ def main(argv):
              for job, obs, archive in tasks(arguments.base_path, arguments.stride,
                                             arguments.offset, arguments.only)]
     os.makedirs(OUT, exist_ok=True)
-    with Pool(arguments.workers) as workers:
-        records = workers.map(run, items, chunksize=1)
+    # Records are appended as they finish, so a stopped run resumes where it was.
+    partial = os.path.join(OUT, arguments.tag + '.jsonl')
+    records = []
+    if os.path.exists(partial):
+        with open(partial) as lines:
+            records = [json.loads(line) for line in lines if line.strip()]
+    done = {(record['job'], record['instance']) for record in records}
+    items = [item for item in items
+             if (item[0], os.path.basename(item[2]).replace('.tar.bz2', '')) not in done]
+    with open(partial, 'a') as lines:
+        if arguments.workers > 1:
+            with Pool(arguments.workers) as workers:
+                results = workers.imap(run, items, chunksize=1)
+                for record in results:
+                    records.append(record)
+                    lines.write(json.dumps(record) + '\n')
+                    lines.flush()
+        else:
+            for item in items:
+                record = run(item)
+                records.append(record)
+                lines.write(json.dumps(record) + '\n')
+                lines.flush()
     with open(os.path.join(OUT, arguments.tag + '.json'), 'w') as out:
         json.dump({'settings': settings, 'records': records}, out, indent=1)
     print('finished: %d records' % len(records))

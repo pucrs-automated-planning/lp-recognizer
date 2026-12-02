@@ -644,6 +644,31 @@ def repair_solution(task, observations, solution=None, max_expansions=20000):
     return plan, total
 
 
+def coupled_pairs(task, limit):
+    """Pairs of variables where one is a prevail condition of a change in the other.
+
+    The state equation ignores prevail conditions, so it does not see that a
+    truck must be where the package is loaded. Merging such a pair restores
+    that. Only pairs with at most ``limit`` joint values are returned, the
+    smallest first.
+    """
+    domain = [len(names) for names in task.fact_names]
+    changed = set()
+    for operator in task.operators:
+        changed.update(var for _, var, pre, post in operator.effects if pre != post)
+    pairs = set()
+    for operator in task.operators:
+        for prevail_var, _ in operator.prevail:
+            if prevail_var not in changed:
+                continue
+            for _, var, pre, post in operator.effects:
+                if var != prevail_var and pre != post:
+                    pair = tuple(sorted((prevail_var, var)))
+                    if domain[pair[0]] * domain[pair[1]] <= limit:
+                        pairs.add(pair)
+    return sorted(pairs, key=lambda pair: (domain[pair[0]] * domain[pair[1]], pair))
+
+
 def contains_in_order(plan, observations):
     remaining = iter(plan)
     return all(any(action == observation for action in remaining)
@@ -735,7 +760,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
               gap=0.0, threads=1, refine=True, explain=True, merge=True,
               merge_limit=300, merges=(), fallback=True,
               fallback_expansions=50000, explanations=1, merge_budget=40000,
-              repair=True, repair_expansions=5000):
+              repair=True, repair_expansions=5000, static_merges=0):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -779,6 +804,9 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
 
     extra_rows, extra_binaries = [], []
     merges = [tuple(m) for m in merges]
+    if static_merges:
+        merges += [pair for pair in coupled_pairs(task, static_merges)
+                   if pair not in merges]
     domain = [len(names) for names in task.fact_names]
     observed_vars = [set()] + [
         {var for _, var, _, _ in task.by_name[name].effects} for name in observations]
