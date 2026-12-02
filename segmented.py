@@ -382,7 +382,9 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
     if 'No file read' in text or 'CPLEX Error  16' in text or 'CPLEX Error  14' in text:
         raise RuntimeError("CPLEX could not read %s; see %s" % (lp_path, log_path))
     if not os.path.exists(sol_path):
-        proven = 'Time limit exceeded' not in text
+        # Only the solver's own verdict counts: any other way of ending
+        # without a solution proves nothing.
+        proven = 'MIP - Integer infeasible' in text
         return Solution('infeasible' if proven else 'unknown', bound=bound, time=elapsed)
 
     root = ET.parse(sol_path).getroot()
