@@ -502,12 +502,13 @@ def sequence_segment(task, state, counts, target, max_expansions=20000,
 
 
 def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
-                    max_expansions=5000):
-    """The smallest set of variables whose projection already fails.
+                    max_expansions=5000, limit=1):
+    """The smallest sets of variables whose projection already fails.
 
     Tries the variables that the counted operators read or write, alone, then
-    in pairs, then in triples. Returns the failed attempt in that projection,
-    or None when no small projection fails.
+    in pairs, then in triples, and stops at the first size with a failure.
+    Returns up to ``limit`` failed attempts of that size, in projections that
+    share no variable where possible.
     """
     relevant = {var for var, (a, b) in enumerate(zip(state, target)) if a != b}
     for operator in task.operators:
@@ -516,16 +517,28 @@ def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
             relevant.update(var for _, var, _, _ in operator.effects)
     relevant = sorted(relevant)
     tried = 0
+    found = []
     for size in range(1, max_size + 1):
         for subset in itertools.combinations(relevant, size):
             tried += 1
             if tried > max_subsets:
-                return None
+                return found
             attempt = sequence_segment(task, state, counts, target, max_expansions,
                                        variables=subset)
             if attempt.plan is None and attempt.exhausted:
-                return attempt
-    return None
+                found.append(attempt)
+        if found:
+            break
+    # Prefer explanations over different variables: they say different things.
+    chosen, covered = [], set()
+    for attempt in found:
+        if not covered & set(attempt.variables):
+            chosen.append(attempt)
+            covered |= set(attempt.variables)
+    for attempt in found:
+        if attempt not in chosen:
+            chosen.append(attempt)
+    return chosen[:limit]
 
 
 @dataclass
@@ -583,7 +596,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
               max_expansions=20000, max_iterations=500, prevail_support=True,
               gap=0.0, threads=1, refine=True, explain=True, merge=True,
               merge_limit=300, merges=(), fallback=True,
-              fallback_expansions=200000):
+              fallback_expansions=200000, explanations=1):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -710,13 +723,11 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
         added = 0
         for segment, attempt, begin in failures:
             end = solution.states[segment]
+            attempts = []
             if explain:
-                smaller = explain_failure(task, begin, solution.counts[segment], end)
-                if smaller is not None:
-                    attempt = smaller
-            if not attempt.exhausted:
-                continue
-            if len(attempt.variables) == len(begin):
+                attempts = explain_failure(task, begin, solution.counts[segment], end,
+                                           limit=explanations)
+            if not attempts and attempt.exhausted:
                 # Name only the variables the failure can depend on.
                 relevant = {var for var, (a, b) in enumerate(zip(begin, end)) if a != b}
                 for operator in task.operators:
@@ -725,21 +736,22 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
                         relevant.update(var for _, var, _, _ in operator.effects)
                 attempt = sequence_segment(task, begin, solution.counts[segment], end,
                                            max_expansions, variables=tuple(sorted(relevant)))
-                if attempt.plan is not None or not attempt.exhausted:
-                    continue
-            result.cuts += 1
-            rows, binaries = conditional_cut('%d_%d' % (result.iterations, segment),
-                                             segment, attempt, begin, end,
-                                             observed_vars[segment])
-            extra_rows += rows
-            extra_binaries += binaries
-            added += 1
-            joint = 1
-            for var in attempt.variables:
-                joint *= domain[var]
-            if (merge and 1 < len(attempt.variables) and joint <= merge_limit
-                    and attempt.variables not in merges):
-                merges.append(attempt.variables)
+                if attempt.plan is None and attempt.exhausted:
+                    attempts = [attempt]
+            for number, attempt in enumerate(attempts):
+                result.cuts += 1
+                rows, binaries = conditional_cut(
+                    '%d_%d_%d' % (result.iterations, segment, number), segment, attempt,
+                    begin, end, observed_vars[segment])
+                extra_rows += rows
+                extra_binaries += binaries
+                added += 1
+                joint = 1
+                for var in attempt.variables:
+                    joint *= domain[var]
+                if (merge and 1 < len(attempt.variables) and joint <= merge_limit
+                        and attempt.variables not in merges):
+                    merges.append(attempt.variables)
         result.sequencing_time += time.time() - sequencing_started
         result.merges = [list(m) for m in merges]
         if not added:
