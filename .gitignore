@@ -141,3 +141,6 @@ outputs/small-sokoban*
 /*.dat
 2021/
 tmp
+# Plan extraction output
+plan-output/
+compare-output/

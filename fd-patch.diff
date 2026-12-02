@@ -1696,7 +1696,7 @@ diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/ope
 diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/operator_counting/oc_single_shot_heuristic.cc fast-downward/src/search/operator_counting/oc_single_shot_heuristic.cc
 --- fast-downward-original/src/search/operator_counting/oc_single_shot_heuristic.cc	1969-12-31 21:00:00.000000000 -0300
 +++ fast-downward/src/search/operator_counting/oc_single_shot_heuristic.cc	2024-02-24 20:05:13.723572500 -0300
-@@ -0,0 +1,497 @@
+@@ -0,0 +1,505 @@
 +#include "oc_single_shot_heuristic.h"
 +
 +#include "constraint_generator.h"
@@ -1752,6 +1752,7 @@ diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/ope
 +      filter(opts.get<int>("filter")),
 +      h_obs(opts.get<int>("h_obs")),
 +      mip(opts.get<bool>("mip")),
++      write_lp(opts.get<bool>("write_lp")),
 +      soft_weight(opts.get<int>("weights")) {
 +    // Initialize map to convert operator name to operator ID
 +    map_operators(false);
@@ -2066,6 +2067,10 @@ diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/ope
 +                calculate_h_c = false;
 +        }
 +        cout << "Updated hard constraints. Solvable: " << calculate_h_c << endl;
++        // Export the program so that it can be re-solved with more constraints.
++        // Columns 0..|O|-1 are the operator-counting variables.
++        if (calculate_h_c && write_lp)
++            lp_h_c.write_lp("ocsingleshot_h_c.lp");
 +        // Compute LP
 +        if (calculate_h_c) {
 +            lp_h_c.solve();
@@ -2181,6 +2186,9 @@ diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/ope
 +        add_option<bool>("mip",
 +            "use MIP solver",
 +            "false");
++        add_option<bool>("write_lp",
++            "write the program with hard observation constraints to ocsingleshot_h_c.lp",
++            "false");
 +        lp::add_lp_solver_option_to_feature(*this);
 +        Heuristic::add_options_to_feature(*this);
 +    }
@@ -2197,7 +2205,7 @@ diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/ope
 diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/operator_counting/oc_single_shot_heuristic.h fast-downward/src/search/operator_counting/oc_single_shot_heuristic.h
 --- fast-downward-original/src/search/operator_counting/oc_single_shot_heuristic.h	1969-12-31 21:00:00.000000000 -0300
 +++ fast-downward/src/search/operator_counting/oc_single_shot_heuristic.h	2024-02-24 20:05:13.725567700 -0300
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,68 @@
 +#ifndef OPERATOR_COUNTING_OPERATOR_COUNTING_HEURISTIC_H
 +#define OPERATOR_COUNTING_OPERATOR_COUNTING_HEURISTIC_H
 +
@@ -2234,6 +2242,7 @@ diff -X lp-recognizer/fd-patch.ignore -ruN fast-downward-original/src/search/ope
 +    int filter;
 +    int h_obs;
 +    bool mip;
++    bool write_lp;
 +
 +    std::unordered_map<std::string,int> op_indexes;
 +    std::vector<std::string> observations;

@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v6
@@ -53,6 +53,12 @@ jobs:
 
       - name: Unit tests
         run: ./test_units.py
+
+      - name: Plan extraction tests
+        run: ./test_plan_extraction.py
+
+      - name: OpSearch tests
+        run: ./test_opsearch.py
 
       - name: Single instance test
         run: |
