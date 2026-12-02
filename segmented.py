@@ -118,21 +118,58 @@ class Program:
     columns: int
 
 
+def merged_transitions(task, merge, domain):
+    """How each operator moves the joint value of the variables in ``merge``.
+
+    Returns {operator index: (free, [(context, before, after)])}. ``free`` are
+    the positions of ``merge`` whose value the operator neither requires nor
+    is told by its preconditions; one entry is listed per assignment
+    (``context``) to them. ``before`` and ``after`` are joint values, equal
+    when the operator leaves the joint value unchanged in that context.
+    """
+    positions = {var: position for position, var in enumerate(merge)}
+    transitions = {}
+    for operator in task.operators:
+        known = {}
+        for var, value in preconditions(operator):
+            if var in positions:
+                known[positions[var]] = value
+        effect = {positions[var]: post for _, var, _, post in operator.effects
+                  if var in positions}
+        if not effect or all(known.get(pos) == post for pos, post in effect.items()):
+            continue
+        free = [pos for pos in range(len(merge)) if pos not in known]
+        entries = []
+        for context in itertools.product(*[range(domain[merge[pos]]) for pos in free]):
+            before = [known.get(pos) for pos in range(len(merge))]
+            for pos, value in zip(free, context):
+                before[pos] = value
+            after = list(before)
+            for pos, post in effect.items():
+                after[pos] = post
+            entries.append((context, tuple(before), tuple(after)))
+        transitions[operator.index] = (free, entries)
+    return transitions
+
+
 def build_program(task, observations, start=None, prevail_support=True,
-                  count_bound=1000, relax_states=False, extra_rows=()):
+                  count_bound=1000, relax_states=False, extra_rows=(),
+                  merges=()):
     """The segmented program for ``observations`` from state ``start``.
 
     ``prevail_support`` adds, for each operator and each of its preconditions,
     the requirement that the atom holds at the beginning of the segment or is
     produced in it. ``count_bound`` must be an upper bound on the count of an
     operator in a segment of an optimal plan. ``extra_rows`` are constraints
-    learned from failed sequencing attempts, as LP-format text.
+    learned from failed sequencing attempts, as LP-format text. ``merges`` are
+    tuples of variables whose joint value gets its own net-change constraints,
+    which see orderings that the single variables cannot.
     """
     start = task.init if start is None else start
     always_p, sometimes_p, always_c, sometimes_c = effect_lists(task)
     domain = [len(names) for names in task.fact_names]
     num_segments = len(observations) + 1
-    rows, binaries, generals = [], [], set()
+    rows, binaries, generals, continuous = [], [], set(), []
     objective = Expression()
 
     def y(segment, index):
@@ -160,6 +197,15 @@ def build_program(task, observations, start=None, prevail_support=True,
             raise Unsupported("conditional effects")
         observed_effects.append({var: post for _, var, _, post in operator.effects})
         observation_cost += operator.cost
+
+    merge_info = []
+    for number, merge in enumerate(merges):
+        values = list(itertools.product(*[range(domain[var]) for var in merge]))
+        merge_info.append((number, merge, values, {value: k for k, value in enumerate(values)},
+                           merged_transitions(task, merge, domain)))
+
+    def joint(number, segment, key):
+        return 'm%d_%d_%d' % (number, segment, key)
 
     for segment in range(num_segments):
         for var in range(len(domain)):
@@ -196,6 +242,55 @@ def build_program(task, observations, start=None, prevail_support=True,
             for var, value in task.goal:
                 rows.append(format_row('g%d' % var, end_atom(segment, var, value), '=', 1))
 
+        for number, merge, values, key_of, transitions in merge_info:
+            tag = '%d_%d' % (number, segment)
+            # The joint value agrees with the value of each of its variables.
+            for position, var in enumerate(merge):
+                for value in range(domain[var]):
+                    marginal = Expression({'s%d_%d_%d' % (segment, var, value): -1})
+                    for key, joint_value in enumerate(values):
+                        if joint_value[position] == value:
+                            marginal.add(Expression({joint(number, segment, key): 1}))
+                    rows.append(format_row('a%s_%d_%d' % (tag, position, value),
+                                           marginal, '=', 0))
+            continuous.extend(joint(number, segment, key) for key in range(len(values)))
+            net = [Expression() for _ in values]
+            for index, (free, entries) in transitions.items():
+                if not free:
+                    _, before, after = entries[0]
+                    net[key_of[after]].add(Expression({y(segment, index): 1}))
+                    net[key_of[before]].add(Expression({y(segment, index): 1}), -1)
+                    continue
+                split = Expression({y(segment, index): -1})
+                for number_of_context, (_, before, after) in enumerate(entries):
+                    copy = 'z%s_%d_%d' % (tag, index, number_of_context)
+                    split.add(Expression({copy: 1}))
+                    if before != after:
+                        net[key_of[after]].add(Expression({copy: 1}))
+                        net[key_of[before]].add(Expression({copy: 1}), -1)
+                rows.append(format_row('x%s_%d' % (tag, index), split, '=', 0))
+            fixed = observed_effects[segment - 1] if segment > 0 else {}
+            for key, joint_value in enumerate(values):
+                if segment == 0:
+                    begin = Expression(constant=1 if all(
+                        start[var] == value for var, value in zip(merge, joint_value)) else 0)
+                elif any(var in fixed and fixed[var] != value
+                         for var, value in zip(merge, joint_value)):
+                    begin = Expression()
+                elif all(var in fixed for var in merge):
+                    begin = Expression(constant=1)
+                else:
+                    # Sum over the values that the observation overwrote.
+                    begin = Expression()
+                    for other_key, other in enumerate(values):
+                        if all(var in fixed or a == b
+                               for var, a, b in zip(merge, other, joint_value)):
+                            begin.add(Expression({joint(number, segment - 1, other_key): 1}))
+                row = net[key]
+                row.add(Expression({joint(number, segment, key): -1}))
+                row.add(begin)
+                rows.append(format_row('f%s_%d' % (tag, key), row, '=', 0))
+
         if prevail_support:
             for operator in task.operators:
                 for var, value in preconditions(operator):
@@ -224,6 +319,7 @@ def build_program(task, observations, start=None, prevail_support=True,
         text.append('  ' + ' '.join(pieces[position:position + 6]))
     text += ['Subject To'] + rows + list(extra_rows)
     text.append('Bounds')
+    text += [' 0 <= %s <= 1' % name for name in continuous]
     if relax_states:
         text += [' 0 <= %s <= 1' % name for name in binaries]
     else:
@@ -236,7 +332,7 @@ def build_program(task, observations, start=None, prevail_support=True,
         text.append(' ' + ' '.join(names[position:position + 8]))
     text.append('End')
     return Program('\n'.join(text) + '\n', num_segments, observation_cost,
-                   len(rows), len(binaries) + len(names))
+                   len(rows), len(binaries) + len(names) + len(continuous))
 
 
 @dataclass
@@ -276,6 +372,8 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
     match = re.findall(r'Current MIP best bound =\s*([-+0-9.eE]+)', text)
     if match:
         bound = float(match[-1])
+    if 'No file read' in text or 'CPLEX Error  16' in text or 'CPLEX Error  14' in text:
+        raise RuntimeError("CPLEX could not read %s; see %s" % (lp_path, log_path))
     if not os.path.exists(sol_path):
         proven = 'infeasible' in text.lower() and 'Time limit exceeded' not in text
         return Solution('infeasible' if proven else 'unknown', bound=bound, time=elapsed)
@@ -309,83 +407,118 @@ class SegmentAttempt:
     expanded: int = 0
     exhausted: bool = False
     blocked: dict = field(default_factory=dict)   # operator index -> count needed
-    relevant: set = field(default_factory=set)    # variables the proof depends on
+    variables: tuple = None                       # variables the failure depends on
 
 
-def sequence_segment(task, state, counts, target, max_expansions=20000):
+def sequence_segment(task, state, counts, target, max_expansions=20000,
+                     variables=None):
     """Order the operators of one segment so that ``state`` becomes ``target``.
 
     ``target`` is a complete state. The search is over (state, remaining
     counts) and is guided by the number of variables that differ from the
-    target. On failure, ``blocked`` holds the operators that were applicable in
-    an expanded node with no count left.
+    target. With ``variables`` the search runs in the projection onto them:
+    conditions and effects on other variables are ignored, and operators
+    without an effect on them are left out. A failure in a projection proves a
+    failure in the task.
+
+    On failure, ``blocked`` holds the operators that change one of the
+    variables, were applicable (as far as those variables tell) in an expanded
+    node, and had no count left there.
     """
-    operators = [op for op in task.operators if counts.get(op.index, 0) > 0]
-    budget = tuple(counts[op.index] for op in operators)
+    if variables is None:
+        variables = tuple(range(len(state)))
+    position = {var: pos for pos, var in enumerate(variables)}
+    compiled = []
+    for operator in task.operators:
+        effects = [(position[var], post) for _, var, _, post in operator.effects
+                   if var in position]
+        if not effects:
+            continue
+        conditions = [(position[var], value) for var, value in preconditions(operator)
+                      if var in position]
+        compiled.append((operator, conditions, effects))
+    counted = [entry for entry in compiled if counts.get(entry[0].index, 0) > 0]
+    uncounted = [entry for entry in compiled if counts.get(entry[0].index, 0) <= 0]
+    budget = tuple(counts[entry[0].index] for entry in counted)
+    start = tuple(state[var] for var in variables)
+    goal = tuple(target[var] for var in variables)
 
     def distance(current):
-        return sum(1 for a, b in zip(current, target) if a != b)
+        return sum(1 for a, b in zip(current, goal) if a != b)
 
-    initial = (state, budget)
+    initial = (start, budget)
     parent = {initial: None}
     tie = itertools.count()
-    queue = [(distance(state), sum(budget), next(tie), initial)]
+    queue = [(distance(start), sum(budget), next(tie), initial)]
     expanded = 0
-    visited_states = set()
+    visited = []
     while queue and expanded < max_expansions:
         _, remaining, _, node = heapq.heappop(queue)
         current, budget = node
         expanded += 1
-        if current == target:
+        if current == goal:
             plan = []
             while parent[node] is not None:
                 node, name = parent[node]
                 plan.append(name)
             plan.reverse()
             return SegmentAttempt(plan, expanded)
-        visited_states.add((current, budget))
-        for slot, operator in enumerate(operators):
-            if budget[slot] <= 0 or not operator.applicable(current):
+        visited.append(node)
+        for slot, (operator, conditions, effects) in enumerate(counted):
+            if budget[slot] <= 0 or any(current[pos] != value for pos, value in conditions):
                 continue
-            successor = operator.apply(current)
-            successor_node = (successor, budget[:slot] + (budget[slot] - 1,)
+            successor = list(current)
+            for pos, post in effects:
+                successor[pos] = post
+            successor_node = (tuple(successor), budget[:slot] + (budget[slot] - 1,)
                               + budget[slot + 1:])
             if successor_node in parent:
                 continue
             parent[successor_node] = (node, operator.name)
-            heapq.heappush(queue, (distance(successor), remaining - 1, next(tie),
-                                   successor_node))
+            heapq.heappush(queue, (distance(successor_node[0]), remaining - 1,
+                                   next(tie), successor_node))
 
-    attempt = SegmentAttempt(None, expanded, exhausted=not queue)
-    # The failure depends only on the variables that the counted operators
-    # read or write, and on those that differ between the two states: the
-    # search never changes any other variable. Blocked operators are judged
-    # on these variables alone, so that the conclusion "one of them needs a
-    # higher count" holds whatever the value of the other variables.
-    relevant = {var for var, (a, b) in enumerate(zip(state, target)) if a != b}
-    for operator in operators:
-        relevant.update(var for var, _ in operator.prevail)
-        relevant.update(var for _, var, _, _ in operator.effects)
-    attempt.relevant = relevant
-    conditions = {}
-    for operator in task.operators:
-        conditions[operator.index] = [(var, value) for var, value in preconditions(operator)
-                                      if var in relevant]
-    slot_of = {op.index: slot for slot, op in enumerate(operators)}
-    uncounted = [op.index for op in task.operators if op.index not in slot_of]
-    seen_states = set()
-    for current, budget in visited_states:
-        if current not in seen_states:
-            seen_states.add(current)
-            for index in uncounted:
-                if index not in attempt.blocked and all(
-                        current[var] == value for var, value in conditions[index]):
-                    attempt.blocked[index] = 1
-        for slot, operator in enumerate(operators):
+    attempt = SegmentAttempt(None, expanded, exhausted=not queue, variables=variables)
+    seen = set()
+    for current, budget in visited:
+        if current not in seen:
+            seen.add(current)
+            for operator, conditions, _ in uncounted:
+                if operator.index not in attempt.blocked and all(
+                        current[pos] == value for pos, value in conditions):
+                    attempt.blocked[operator.index] = 1
+        for slot, (operator, conditions, _) in enumerate(counted):
             if (budget[slot] <= 0 and operator.index not in attempt.blocked
-                    and operator.applicable(current)):
+                    and all(current[pos] == value for pos, value in conditions)):
                 attempt.blocked[operator.index] = counts[operator.index] + 1
     return attempt
+
+
+def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
+                    max_expansions=5000):
+    """The smallest set of variables whose projection already fails.
+
+    Tries the variables that the counted operators read or write, alone, then
+    in pairs, then in triples. Returns the failed attempt in that projection,
+    or None when no small projection fails.
+    """
+    relevant = {var for var, (a, b) in enumerate(zip(state, target)) if a != b}
+    for operator in task.operators:
+        if counts.get(operator.index, 0) > 0:
+            relevant.update(var for var, _ in preconditions(operator))
+            relevant.update(var for _, var, _, _ in operator.effects)
+    relevant = sorted(relevant)
+    tried = 0
+    for size in range(1, max_size + 1):
+        for subset in itertools.combinations(relevant, size):
+            tried += 1
+            if tried > max_subsets:
+                return None
+            attempt = sequence_segment(task, state, counts, target, max_expansions,
+                                       variables=subset)
+            if attempt.plan is None and attempt.exhausted:
+                return attempt
+    return None
 
 
 @dataclass
@@ -394,77 +527,83 @@ class SegmentedResult:
     cost: int = None
     lower_bound: float = None       # proven bound on the cost of a complying plan
     status: str = ''
-    failed_segment: int = None
     solves: int = 0
     solve_time: float = 0.0
     sequencing_time: float = 0.0
+    build_time: float = 0.0
     expanded: int = 0
     rows: int = 0
     columns: int = 0
     iterations: int = 0
+    cuts: int = 0
+    merges: list = field(default_factory=list)
 
 
-def conditional_cut(tag, segment, counts, blocked, begin_state, end_state,
-                    observed_vars, relevant=None):
+def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars):
     """A constraint that excludes a segment that provably does not sequence.
 
-    The search showed that no ordering of at most ``counts`` leads from
-    ``begin_state`` to ``end_state``. So a solution must raise the count of a
-    blocked operator in this segment, or begin or end the segment in a
-    different state. Each alternative gets a binary variable.
+    The search showed, looking only at ``attempt.variables``, that no ordering
+    within the counts leads from ``begin_state`` to ``end_state``. So a
+    solution must raise the count of a blocked operator in this segment, or
+    give one of those variables a different value at the beginning or at the
+    end of the segment. Each alternative gets a binary variable.
 
     ``observed_vars`` are the variables whose value at the beginning of the
-    segment is fixed by the observation before it; they cannot differ. With
-    ``relevant``, only those variables of the two states are named, which
-    excludes every solution that agrees on them.
+    segment is fixed by the observation before it; they cannot differ.
     """
     rows, binaries = [], []
     disjunction = Expression()
-    for index, needed in blocked.items():
+    for index, needed in attempt.blocked.items():
         binary = 'c%s_%d' % (tag, index)
         binaries.append(binary)
         rows.append(format_row('k%s_%d' % (tag, index),
                                Expression({'y%d_%d' % (segment, index): 1,
                                            binary: -needed}), '>=', 0))
         disjunction.add(Expression({binary: 1}))
-    # Changing the state at either end: 1 - e for every atom that now holds.
-    for var, value in enumerate(end_state):
-        if relevant is not None and var not in relevant:
-            continue
-        disjunction.add(Expression({'s%d_%d_%d' % (segment, var, value): -1},
+    for var in attempt.variables:
+        disjunction.add(Expression({'s%d_%d_%d' % (segment, var, end_state[var]): -1},
                                    constant=1))
-    if segment > 0:
-        for var, value in enumerate(begin_state):
-            if var not in observed_vars and (relevant is None or var in relevant):
-                disjunction.add(Expression({'s%d_%d_%d' % (segment - 1, var, value): -1},
-                                           constant=1))
+        if segment > 0 and var not in observed_vars:
+            disjunction.add(Expression(
+                {'s%d_%d_%d' % (segment - 1, var, begin_state[var]): -1}, constant=1))
     rows.append(format_row('q%s' % tag, disjunction, '>=', 1))
     return rows, binaries
 
 
 def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
-              max_expansions=20000, max_iterations=200, prevail_support=True,
-              gap=0.0, threads=1, refine=True, project=True):
+              max_expansions=20000, max_iterations=500, prevail_support=True,
+              gap=0.0, threads=1, refine=True, explain=True, merge=True,
+              merge_limit=300, merges=()):
     """Solve the segmented program and sequence its segments, refining on failure.
 
-    When a segment does not sequence and the search proved it, a conditional
-    constraint is added and the program is solved again (``refine``). The
-    lower bound stays valid throughout, so a plan whose cost equals it is
-    optimal.
+    Each segment of a solution is sequenced on its own, from the state the
+    solution gives for its beginning to the state it gives for its end. For
+    every segment that provably does not sequence, the program gets a
+    constraint that excludes it (``refine``), stated on the smallest set of
+    variables that explains the failure (``explain``). When that set has
+    several variables and at most ``merge_limit`` joint values, it is also
+    merged (``merge``), which strengthens every segment. The lower bound stays
+    valid throughout, so a plan whose cost equals it is optimal.
     """
     result = SegmentedResult()
     started = time.time()
     extra_rows, extra_binaries = [], []
+    merges = [tuple(m) for m in merges]
+    domain = [len(names) for names in task.fact_names]
     observed_vars = [set()] + [
         {var for _, var, _, _ in task.by_name[name].effects} for name in observations]
     observed_cost = sum(task.by_name[name].cost for name in observations)
     while True:
         result.iterations += 1
+        build_started = time.time()
         program = build_program(task, observations, prevail_support=prevail_support,
-                                extra_rows=extra_rows)
+                                extra_rows=extra_rows, merges=merges)
         if extra_binaries:
+            lines = [' ' + ' '.join(extra_binaries[position:position + 8])
+                     for position in range(0, len(extra_binaries), 8)]
             program.text = program.text.replace(
-                '\nGenerals\n', '\n ' + ' '.join(extra_binaries) + '\nGenerals\n', 1)
+                '\nGenerals\n', '\n' + '\n'.join(lines) + '\nGenerals\n', 1)
+        result.build_time += time.time() - build_started
         result.rows, result.columns = program.rows, program.columns
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
@@ -487,44 +626,74 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=30.0,
             break
 
         sequencing_started = time.time()
-        state = task.init
         plan = []
-        failure = None
+        failures = []
+        unproven = False
         for segment in range(program.num_segments):
-            attempt = sequence_segment(task, state, solution.counts[segment],
+            if segment == 0:
+                begin = task.init
+            else:
+                begin = task.by_name[observations[segment - 1]].apply(
+                    solution.states[segment - 1])
+            attempt = sequence_segment(task, begin, solution.counts[segment],
                                        solution.states[segment], max_expansions)
             result.expanded += attempt.expanded
             if attempt.plan is None:
-                failure = (segment, attempt, state)
-                break
+                if not attempt.exhausted:
+                    unproven = True
+                failures.append((segment, attempt, begin))
+                continue
             plan += attempt.plan
-            state = solution.states[segment]
             if segment < len(observations):
-                operator = task.by_name[observations[segment]]
-                if not operator.applicable(state):
-                    failure = (segment, None, state)
-                    break
-                plan.append(operator.name)
-                state = operator.apply(state)
-        result.sequencing_time += time.time() - sequencing_started
-        if failure is None:
+                plan.append(observations[segment])
+        if not failures:
+            result.sequencing_time += time.time() - sequencing_started
             result.plan = plan
             result.cost = sum(task.by_name[name].cost for name in plan)
             result.status = 'solved'
             break
-        segment, attempt, begin_state = failure
-        result.failed_segment = segment
-        if not refine or attempt is None or not attempt.exhausted:
+        if not refine:
             result.status = 'segment-failed'
+            break
+        added = 0
+        for segment, attempt, begin in failures:
+            end = solution.states[segment]
+            if explain:
+                smaller = explain_failure(task, begin, solution.counts[segment], end)
+                if smaller is not None:
+                    attempt = smaller
+            if not attempt.exhausted:
+                continue
+            if len(attempt.variables) == len(begin):
+                # Name only the variables the failure can depend on.
+                relevant = {var for var, (a, b) in enumerate(zip(begin, end)) if a != b}
+                for operator in task.operators:
+                    if solution.counts[segment].get(operator.index, 0) > 0:
+                        relevant.update(var for var, _ in preconditions(operator))
+                        relevant.update(var for _, var, _, _ in operator.effects)
+                attempt = sequence_segment(task, begin, solution.counts[segment], end,
+                                           max_expansions, variables=tuple(sorted(relevant)))
+                if attempt.plan is not None or not attempt.exhausted:
+                    continue
+            result.cuts += 1
+            rows, binaries = conditional_cut('%d_%d' % (result.iterations, segment),
+                                             segment, attempt, begin, end,
+                                             observed_vars[segment])
+            extra_rows += rows
+            extra_binaries += binaries
+            added += 1
+            joint = 1
+            for var in attempt.variables:
+                joint *= domain[var]
+            if (merge and 1 < len(attempt.variables) and joint <= merge_limit
+                    and attempt.variables not in merges):
+                merges.append(attempt.variables)
+        result.sequencing_time += time.time() - sequencing_started
+        result.merges = [list(m) for m in merges]
+        if not added:
+            result.status = 'segment-unproven' if unproven else 'segment-failed'
             break
         if result.iterations >= max_iterations:
             result.status = 'iteration-limit'
             break
-        rows, binaries = conditional_cut('%d' % result.iterations, segment,
-                                         solution.counts[segment], attempt.blocked,
-                                         begin_state, solution.states[segment],
-                                         observed_vars[segment],
-                                         attempt.relevant if project else None)
-        extra_rows += rows
-        extra_binaries += binaries
     return result
