@@ -29,6 +29,7 @@ def summarise(records):
         'status': dict(Counter(r['status'] for r in records)),
         'rung': dict(Counter(r['fallback_rung'] for r in solved)),
         'rung_0': sum(1 for r in solved if r['fallback_rung'] == 0),
+        'sequencer': dict(Counter(r.get('sequencer') for r in solved)),
         'all_observations_explained': sum(1 for r in solved
                                           if r['all_observations_explained']),
         'val_valid': sum(1 for r in solved if r['val_valid']),
@@ -67,8 +68,9 @@ def do_experiments(base_path, domain_name, observability, options):
                 shutil.rmtree(options.workdir, ignore_errors=True)
             record.update(domain=domain_name, observability=obs)
             records.append(record)
-            print("=> %s rung=%s length=%s h_c=%s valid=%s"
-                  % (record['status'], record.get('fallback_rung', '-'),
+            print("=> %s by=%s rung=%s length=%s h_c=%s valid=%s"
+                  % (record['status'], record.get('sequencer') or '-',
+                     record.get('fallback_rung', '-'),
                      record.get('plan_length', '-'), record.get('h_c', '-'),
                      record.get('val_valid', '-')))
 

@@ -15,9 +15,15 @@ against the grounded SAS+ task (see plan_sequencer for why sequencing is needed)
 
 The observability percentage is never used: only obs.dat is read.
 
+Two methods turn counts into a plan (``--method``): the relaxation ladder of
+plan_sequencer, and the repair loop of opsearch, which feeds constraints
+learned from failed sequencing attempts back to the integer program. ``hybrid``
+runs the repair loop first and the ladder when it finds no plan.
+
 Usage:
     ./extract_plan.py -e experiments/example/example.tar.bz2
     ./extract_plan.py -e <experiment.tar.bz2> --h-obs 1 --json result.json
+    ./extract_plan.py -e <experiment.tar.bz2> --method hybrid --repair full
 """
 
 import argparse
@@ -29,7 +35,9 @@ import sys
 import tarfile
 import time
 
-from plan_sequencer import ALL_OPERATORS, sequence_with_fallback
+from master_problem import MasterProblem, find_cplex
+from opsearch import REPAIR_STRATEGIES, repair_and_sequence
+from plan_sequencer import ALL_OPERATORS, sequence_with_fallback, support_counts
 from sas_task import parse_sas
 
 FD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -99,9 +107,12 @@ def run_lp(workdir, options, h_obs=None):
         h_obs = options.h_obs
     search = ('astar(ocsingleshot([%s], calculate_h=true, calculate_h_c=true, '
               'calculate_h_s=false, weights=3, filter=%d, h_obs=%d, '
-              'lpsolver=%s, mip=%s))'
+              'lpsolver=%s, mip=%s%s))'
               % (options.heuristics, options.filter, h_obs,
-                 options.solver, 'false' if options.no_mip else 'true'))
+                 options.solver, 'false' if options.no_mip else 'true',
+                 # Only the repair loop needs the program on disk, and only a
+                 # Fast Downward built from the current patch knows the option.
+                 ', write_lp=true' if getattr(options, 'write_lp', False) else ''))
     # A failed run writes no result file, so one left over from an earlier run
     # in the same directory would be read back as if it were this run's.
     for stale in (RESULT_FILE, 'output.sas'):
@@ -208,6 +219,19 @@ def extract_plan(archive, options):
     extract_experiment(archive, workdir)
     goal_atoms = generate_problem(workdir)
 
+    method = getattr(options, 'method', 'ladder')
+    strategy = REPAIR_STRATEGIES[getattr(options, 'repair', 'full')]
+    uses_master = method != 'ladder' and strategy['repair'] == 'ip'
+    if uses_master:
+        if options.no_mip or options.solver != 'cplex':
+            raise ValueError("--method %s with --repair %s re-solves the integer "
+                             "program, which needs -S cplex without --no-mip"
+                             % (method, options.repair))
+        if find_cplex() is None:
+            raise ValueError("the CPLEX interactive optimizer was not found; set "
+                             "CPLEX_BIN to its path or use --repair local")
+    options.write_lp = uses_master
+
     lp = run_lp(workdir, options)
     h_obs_used = options.h_obs
     if not lp['counts'] and options.h_obs > 0:
@@ -223,7 +247,7 @@ def extract_plan(archive, options):
               'lp_returncode': lp['returncode'],
               'lp_count_total': sum(lp['counts'].values()),
               'h_obs': options.h_obs, 'h_obs_used': h_obs_used,
-              'workdir': workdir}
+              'method': method, 'workdir': workdir}
     if not lp['counts']:
         record['status'] = 'LP_FAILED'
         return record
@@ -234,24 +258,53 @@ def extract_plan(archive, options):
                   num_unmappable_observations=len(unmappable),
                   unmappable_observations=unmappable)
 
+    # The best proven lower bound on the cost of a complying plan. The repair
+    # loop can raise it above h_c; the ladder never does.
+    lower_bound = lp['h_c']
     started = time.time()
-    result = sequence_with_fallback(task, lp['counts'], observations,
-                                    max_rung=options.max_rung,
-                                    max_expansions=options.max_expansions)
+    plan = rung = rung_name = None
+    expanded = generated = 0
+    if method != 'ladder':
+        master = MasterProblem(workdir, len(task.operators)) if uses_master else None
+        repaired = repair_and_sequence(
+            task, support_counts(task, lp['counts']), observations,
+            master=master, lower_bound=lp['h_c'],
+            max_expansions=options.repair_expansions,
+            time_limit=options.repair_time, **strategy)
+        expanded, generated = repaired.expanded, repaired.generated
+        plan = repaired.plan
+        if repaired.lower_bound is not None:
+            lower_bound = repaired.lower_bound
+        record.update(repair=options.repair, repair_outcome=repaired.reason,
+                      repair_iterations=repaired.iterations,
+                      master_solves=repaired.master_solves,
+                      master_time=repaired.master_time,
+                      repaired_count_total=repaired.counts_total)
+    record['sequencer'] = 'opsearch' if plan is not None else None
+    if plan is None and method != 'opsearch':
+        result = sequence_with_fallback(task, lp['counts'], observations,
+                                        max_rung=options.max_rung,
+                                        max_expansions=options.max_expansions)
+        expanded += result.expanded
+        generated += result.generated
+        plan, rung, rung_name = result.plan, result.rung, result.rung_name
+        if plan is not None:
+            record['sequencer'] = 'ladder'
     record['sequencing_time'] = time.time() - started
-    record['expanded'] = result.expanded
-    record['generated'] = result.generated
-    if result.plan is None:
+    record['expanded'] = expanded
+    record['generated'] = generated
+    record['lower_bound'] = lower_bound
+    if plan is None:
         record['status'] = 'SEQUENCING_FAILED'
         return record
 
-    cost = sum(task.by_name[action].cost for action in result.plan)
-    write_plan(workdir, result.plan, cost)
+    cost = sum(task.by_name[action].cost for action in plan)
+    write_plan(workdir, plan, cost)
     valid, message = validate(workdir)
-    in_order = is_ordered_subsequence(observations, result.plan)
-    record.update(status='SOLVED', fallback_rung=result.rung,
-                  fallback_rung_name=result.rung_name,
-                  plan_length=len(result.plan), plan_cost=cost,
+    in_order = is_ordered_subsequence(observations, plan)
+    record.update(status='SOLVED', fallback_rung=rung,
+                  fallback_rung_name=rung_name,
+                  plan_length=len(plan), plan_cost=cost,
                   obs_is_subsequence=in_order,
                   # An observation matching no grounded operator cannot occur
                   # in any plan, so such an instance is only partly explained.
@@ -259,11 +312,12 @@ def extract_plan(archive, options):
                   val_valid=valid, val_message=message,
                   # h_c lower-bounds any observation-respecting plan, so a
                   # cheaper plan would mean the LP or the sequencer is wrong,
-                  # and a plan that meets the bound is optimal whichever rung
-                  # produced it.
+                  # and a plan that meets the bound is optimal whichever
+                  # method produced it. The bound is h_c, or the higher value
+                  # the repair loop proved with admissible constraints.
                   cost_ge_h_c=(lp['h_c'] is None or cost >= lp['h_c']),
-                  certified_optimal=(cost == lp['h_c']),
-                  plan=['(%s)' % action for action in result.plan])
+                  certified_optimal=(cost == lower_bound),
+                  plan=['(%s)' % action for action in plan])
     return record
 
 
@@ -288,10 +342,28 @@ def parse_arguments(argv):
                              "counts may then be fractional")
     parser.add_argument('-t', '--max-time', type=int, default=1800,
                         help="time limit in seconds for the LP")
+    parser.add_argument('-m', '--method', default='ladder',
+                        choices=['ladder', 'opsearch', 'hybrid'],
+                        help="how the counts become a plan: 'ladder' relaxes "
+                             "them in rungs; 'opsearch' repairs them with "
+                             "constraints learned from failed sequencing "
+                             "attempts; 'hybrid' runs opsearch and falls back "
+                             "to the ladder when it finds no plan")
+    parser.add_argument('--repair', default='full',
+                        choices=sorted(REPAIR_STRATEGIES),
+                        help="repair strategy of opsearch and hybrid: 'full' "
+                             "(admissible constraints, optimal master; can "
+                             "certify optimality), 'focused' and 'first' "
+                             "(stronger constraints, approximate master), or "
+                             "'local' (no master)")
+    parser.add_argument('--repair-time', type=float, default=10.0,
+                        help="time limit in seconds for the repair loop")
+    parser.add_argument('--repair-expansions', type=int, default=20000,
+                        help="node limit per sequencing attempt of the repair loop")
     parser.add_argument('--max-rung', type=int, default=ALL_OPERATORS,
-                        help="highest relaxation rung the sequencer may use")
+                        help="highest relaxation rung the ladder may use")
     parser.add_argument('--max-expansions', type=int, default=200000,
-                        help="node limit per sequencing attempt")
+                        help="node limit per rung of the ladder")
     parser.add_argument('--workdir', default=None,
                         help="working directory (default plan-output/<instance>)")
     parser.add_argument('--json', default=None, help="write the result record here")
@@ -305,13 +377,18 @@ def parse_arguments(argv):
 
 def main(argv):
     options = parse_arguments(argv)
-    record = extract_plan(options.experiment, options)
+    try:
+        record = extract_plan(options.experiment, options)
+    except ValueError as error:
+        print("extract_plan.py: error: %s" % error, file=sys.stderr)
+        return 2
     if options.json:
         with open(options.json, 'w') as out:
             json.dump(record, out, indent=1)
     if options.quiet:
-        print("%s %s rung=%s length=%s h_c=%s valid=%s"
+        print("%s %s by=%s rung=%s length=%s h_c=%s valid=%s"
               % (record['instance'], record['status'],
+                 record.get('sequencer') or '-',
                  record.get('fallback_rung', '-'),
                  record.get('plan_length', '-'), record.get('h_c', '-'),
                  record.get('val_valid', '-')))

@@ -128,6 +128,7 @@ observations were drawn from. The observability percentage is never used — onl
 ```bash
 ./extract_plan.py -e experiments/example/example.tar.bz2
 ./extract_plan.py -e <experiment.tar.bz2> -o 1 --json result.json
+./extract_plan.py -e <experiment.tar.bz2> --method hybrid
 ```
 
 The goal is read from `real_hyp.dat`; `hyps.dat` is not consulted. The result is printed as a
@@ -138,9 +139,22 @@ Run a whole domain with:
 
 ```bash
 ./extract_plan_domain.py ../goal-plan-recognition-dataset ferry-optimal -o 1
+./extract_plan_domain.py ../goal-plan-recognition-dataset ferry-optimal --method hybrid
 ```
 
-#### How it works
+Two methods turn the operator counts into a plan, selected with `-m` / `--method`:
+
+| `--method` | what it does when the counts do not sequence | needs |
+| --- | --- | --- |
+| `ladder` (default) | relaxes the counts in four rungs | nothing further |
+| `opsearch` | learns a constraint from the failed attempt and solves the integer program again | the CPLEX interactive optimizer |
+| `hybrid` | runs `opsearch` for a bounded time, then `ladder` if it found no plan | the CPLEX interactive optimizer |
+
+Use `ladder` when you need a plan quickly and for every task.
+Use `hybrid` when you also want cheaper plans and more optimality certificates, at seconds instead of milliseconds per task.
+Both methods are described below, followed by a comparison on the dataset.
+
+#### How it works: the relaxation ladder
 
 The plan comes from the LP, not from a separate planner. The operator-counting heuristic already
 solves an LP whose observation constraints force the counts to cover the observed actions, and
@@ -177,47 +191,115 @@ An observation that matches no grounded operator cannot occur in any plan. Such 
 listed in `unmappable_observations` and left out of the search, and the record then reports
 `all_observations_explained: false`.
 
-This is the problem that Davies et al. address for classical planning, where a logic-based
-Benders decomposition sequences operator counts and feeds a cut back to the LP when they do not
-sequence. The ladder above is a simpler substitute for that feedback loop.
+The ladder never returns to the LP.
+The next method does.
+
+#### How it works: repairing the counts with OpSearch
+
+Davies et al. sequence operator counts for classical planning with a logic-based Benders decomposition: when the counts do not sequence, a constraint goes back to the integer program, which is solved again.
+Kaizer et al. implement the sequencing step as a state-space search, OpSearch, that derives the constraint from the nodes where the search got stuck.
+`--method opsearch` adapts this loop to ordered observations (`opsearch.py`, `master_problem.py`).
+
+The search runs over `(state, observation pointer, remaining count of each operator)`, the same space as rung 0 of the ladder.
+When it fails, every operator that was applicable in an expanded node but had no count left there is *blocked*, and at least one blocked operator needs a higher count:
+
+```text
+[Y_o1 >= C(o1) + 1] + ... + [Y_on >= C(on) + 1] >= 1
+```
+
+The observation pointer is part of the node, so an operator is blocked where the plan prefixes that respect the observations got stuck.
+The constraint is added to the integer program, the program is solved again, and the new counts are sequenced.
+Fast Downward writes the program to `ocsingleshot_h_c.lp` (heuristic option `write_lp=true`, added by `fd-patch.diff`), and the CPLEX interactive optimizer solves it with the learned constraints appended.
+The optimizer is found through `CPLEX_BIN`, the `PATH`, or `DOWNWARD_CPLEX_ROOT`.
+
+A constraint is *admissible* when the search emptied its open list and every expanded node contributed its blocked operators: no plan that respects the observations violates it.
+While every constraint is admissible and the program is solved to optimality, its value is a lower bound on the cost of any such plan, which can exceed `h_c`.
+The record reports this bound as `lower_bound`, and `certified_optimal` is true when the plan cost equals it.
+
+Recognition does not need an optimal plan, so `--repair` offers cheaper strategies:
+
+| `--repair` | constraints from | integer program | keeps the lower bound |
+| --- | --- | --- | --- |
+| `full` (default) | every expanded node, as one constraint | solved to optimality | yes |
+| `focused` | the 5 most promising nodes, one constraint each | solved to a 10% gap | no |
+| `first` | as `focused` | stopped at its first integer solution | no |
+| `local` | the 5 most promising nodes | not solved; blocked counts are raised directly | no |
+
+`--repair-time` (default 10 s) limits the whole loop and `--repair-expansions` (default 20,000) limits each sequencing attempt.
+With `--method hybrid` the ladder runs when the loop finds no plan, and the record still reports the lower bound the loop proved.
+The record field `sequencer` says which method produced the plan, and `repair_outcome`, `repair_iterations` and `master_solves` describe the loop.
 
 > Toby O. Davies, Adrian R. Pearce, Peter J. Stuckey and Nir Lipovetzky. Sequencing Operator
 > Counts. In *Proceedings of the International Conference on Automated Planning and Scheduling*
 > 25, pages 61-69, 2015. <https://doi.org/10.1609/icaps.v25i1.13727>
+>
+> Wesley L. Kaizer, André G. Pereira and Marcus Ritt. Sequencing Operator Counts with
+> State-Space Search. In *Proceedings of the International Conference on Automated Planning and
+> Scheduling* 30, pages 166-174, 2020. <https://doi.org/10.1609/icaps.v30i1.6658>
 
 #### Results on the dataset
 
-On the four data sets of the AAAI 2021 paper (8,288 tasks over 12 domains, with a 300 s limit for
-the integer program and 200,000 expansions per rung), every plan produced was VAL-valid, contained
-the observations in order, and satisfied `cost >= h_c`.
+The figures below are for the four data sets of the AAAI 2021 paper over 12 domains, with a 300 s limit for the integer program.
+They cover 8,232 tasks: the 56 tasks derived from `depots_p05_hyp-2` are left out, because the plan they sample their observations from does not reach its reference goal (issue #15).
+Every plan produced by either method was VAL-valid, contained the observations in order, and satisfied `cost >= h_c`.
+
+With `--method ladder` and 200,000 expansions per rung:
 
 | data set | tasks | plan found | at rung 0 | certified optimal |
-|---|---|---|---|---|
-| optimal | 1,924 | 100% | 50% | 58% |
-| suboptimal | 1,924 | 100% | 46% | 52% |
-| optimal-old-noisy | 2,220 | 88% | 16% | 19% |
-| suboptimal-old-noisy | 2,220 | 85% | 12% | 15% |
+| --- | --- | --- | --- | --- |
+| optimal | 1,911 | 100% | 51% | 58% |
+| suboptimal | 1,911 | 100% | 46% | 52% |
+| optimal-old-noisy | 2,205 | 88% | 16% | 19% |
+| suboptimal-old-noisy | 2,205 | 84% | 12% | 15% |
 
-Without noise, the share of tasks whose counts sequence directly rises with observability; with
-noise it does not:
+Without noise, the share of tasks whose counts sequence directly rises with observability; with noise it does not:
 
 | plan found at rung 0 | 10% | 30% | 50% | 70% | 100% |
-|---|---|---|---|---|---|
-| optimal | 27% | 37% | 52% | 70% | 99% |
-| suboptimal | 30% | 37% | 43% | 56% | 99% |
-| optimal-old-noisy | 16% | 16% | 18% | 16% | 13% |
+| --- | --- | --- | --- | --- | --- |
+| optimal | 27% | 37% | 52% | 70% | 100% |
+| suboptimal | 30% | 37% | 44% | 56% | 100% |
+| optimal-old-noisy | 16% | 17% | 18% | 16% | 13% |
 | suboptimal-old-noisy | 16% | 15% | 12% | 10% | 9% |
 
-More observations tighten the LP, so its counts more often *are* a plan. The one clean task that
-does not sequence at full observability is `depots_p05_hyp-2_full`, whose 10 observations need a
-plan of cost at least 12. All 603 failures are in the noisy sets: in 119 the integer program is
-infeasible (118 of them in `sokoban`), which proves that no plan contains the noisy observations,
-and in 484 the search stopped without a plan, almost always at the expansion limit. A noisy
-observation that names an operator Fast Downward prunes as unreachable is reported in
-`unmappable_observations` and is not required of the plan; this happens in 1,900 noisy tasks.
+More observations tighten the LP, so its counts more often *are* a plan.
+At full observability without noise the observations are themselves a plan, the integer program returns exactly their counts, and rung 0 always succeeds.
+All 602 failures are in the noisy sets.
+In 119 the integer program is infeasible (118 of them in `sokoban`), which proves that no plan contains the noisy observations.
+In 483 the search stopped without a plan, almost always at the expansion limit.
+A noisy observation that names an operator Fast Downward prunes as unreachable is reported in `unmappable_observations` and is not required of the plan; this happens in 1,870 noisy tasks.
+
+#### Comparing the two methods
+
+`compare_methods.py` solves the integer program once per task and starts each method from the same counts; `analyse_comparison.py` produces the tables.
+Each repair strategy had 10 s per task and 20,000 expansions per attempt.
+
+| method | plan found, clean | plan found, noisy | certified optimal, clean | certified optimal, noisy | median time when solved |
+| --- | --- | --- | --- | --- | --- |
+| `ladder` | 100.0% | 86.3% | 55.2% | 16.7% | 7 ms |
+| `opsearch --repair full` | 82.0% | 27.8% | 79.1% | 26.8% | 1 ms |
+| `opsearch --repair focused` | 88.0% | 35.8% | 55.4% | 16.3% | 47 ms |
+| `opsearch --repair local` | 76.9% | 27.6% | 49.5% | 14.4% | 1 ms |
+| `hybrid --repair full` | 100.0% | 86.3% | 79.7% | 26.9% | 2.3 s |
+
+The `hybrid` row is computed from the records of its two parts.
+Times exclude the first solve of the integer program (median 0.2 s).
+
+- **Coverage.** No repair strategy solves a task the ladder does not, and each loses many, most of them with noise.
+- **Plan cost.** Where both find a plan, `full` is cheaper than the ladder in 814 tasks and costlier in 2. `focused` is costlier more often than cheaper (1,114 against 627), and `local` is worse.
+- **Certificates.** `full` certifies 4,206 of its 4,359 plans, 1,008 of them at a cost above `h_c`, which the ladder cannot certify.
+- **Runtime.** The repair loop fails because of the integer program, not the search: on failed tasks `full` spends 9.5 of its 10 s solving it, and a median of 38 iterations grows the counts by about 10%. A budget of 60 s recovered 26 of 120 sampled failures.
+
+So the repair loop does not replace the ladder, and `hybrid` is the way to use it.
+`--repair first` was only measured on that sample of 120 tasks, where it solved 11.
+
+```bash
+./compare_methods.py ../goal-plan-recognition-dataset ferry-optimal --time-limit 10
+./analyse_comparison.py compare-output --by-domain
+```
 
 Integer counts require CPLEX — SoPlex rejects integer variables outright. With `--no-mip` the LP
 relaxation is solved instead and the counts may be fractional, which weakens rung 0 considerably.
+`--method opsearch` and `--method hybrid` need integer counts unless `--repair local` is used.
 
 #### Choosing `h_obs`
 
@@ -244,7 +326,7 @@ full domains (156 instances each):
 | `blocks-world-suboptimal` | 94/156 | 94/156 | 19 |
 
 So it helps somewhat on ferry, not at all on blocks-world, and costs infeasibility on 5-12% of
-instances either way. The default is therefore `h_obs=0`, and the figures reported below were
+instances either way. The default is therefore `h_obs=0`, and the figures reported above were
 measured at that setting. Individual instances can shift a long way -- on
 `ferry_p00_hyp-1_50_1`, `h_obs=0` gives `h_c = 16` and needs a fallback while `h_obs=1` gives
 `h_c = 19` and sequences at rung 0 as a certified optimal explanation -- so it is worth trying
@@ -343,4 +425,3 @@ bash make-fd-patch.sh
 git commit -m "Storing patches to Fast Downward" fd-patch.diff fd-patch-rev.txt
 git push
 ```
-
