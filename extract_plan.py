@@ -35,6 +35,7 @@ import sys
 import tarfile
 import time
 
+import segmented
 from master_problem import MasterProblem, find_cplex
 from opsearch import REPAIR_STRATEGIES, repair_and_sequence
 from plan_sequencer import ALL_OPERATORS, sequence_with_fallback, support_counts
@@ -228,6 +229,56 @@ def validate(workdir):
     return valid, output.splitlines()[-1] if output else completed.stderr.strip()
 
 
+def extract_segmented(name, workdir, goal_atoms, options):
+    """Plan extraction with segmented operator counting (see segmented.py).
+
+    Only the translator of Fast Downward runs; the program is built here from
+    the grounded task and solved with the CPLEX interactive optimizer.
+    """
+    if find_cplex() is None:
+        raise ValueError("the CPLEX interactive optimizer was not found; set "
+                         "CPLEX_BIN to its path")
+    record = {'instance': name, 'goal_atoms': goal_atoms, 'method': 'segmented',
+              'h': None, 'h_c': None, 'workdir': workdir}
+    started = time.time()
+    if not run_translator(workdir, options.max_time):
+        record['status'] = 'LP_FAILED'
+        return record
+    task = parse_sas(os.path.join(workdir, 'output.sas'))
+    observations, unmappable = load_observations(workdir, task)
+    record.update(translate_time=time.time() - started,
+                  num_observations=len(observations) + len(unmappable),
+                  num_unmappable_observations=len(unmappable),
+                  unmappable_observations=unmappable)
+    started = time.time()
+    result = segmented.recognise(task, observations, workdir,
+                                 time_limit=options.segmented_time,
+                                 fallback_expansions=options.max_expansions)
+    record.update(sequencing_time=time.time() - started, expanded=result.expanded,
+                  lower_bound=result.lower_bound, sequencer=result.source,
+                  segmented_outcome=result.status, iterations=result.iterations,
+                  master_solves=result.solves, master_time=result.solve_time,
+                  cuts=result.cuts, merged_variables=result.merges)
+    if result.plan is None:
+        # 'infeasible' proves that no plan contains the observations in order.
+        record['status'] = ('LP_FAILED' if result.status == 'infeasible'
+                            else 'SEQUENCING_FAILED')
+        return record
+    write_plan(workdir, result.plan, result.cost)
+    valid, message = validate(workdir)
+    in_order = is_ordered_subsequence(observations, result.plan)
+    record.update(status='SOLVED', fallback_rung=None, fallback_rung_name=None,
+                  plan_length=len(result.plan), plan_cost=result.cost,
+                  obs_is_subsequence=in_order,
+                  all_observations_explained=in_order and not unmappable,
+                  val_valid=valid, val_message=message,
+                  cost_ge_h_c=(result.lower_bound is None
+                               or result.cost >= result.lower_bound),
+                  certified_optimal=(result.cost == result.lower_bound),
+                  plan=['(%s)' % action for action in result.plan])
+    return record
+
+
 def extract_plan(archive, options):
     """Run the whole pipeline on one experiment; returns the result record."""
     name = os.path.basename(archive).replace('.tar.bz2', '')
@@ -236,6 +287,8 @@ def extract_plan(archive, options):
     goal_atoms = generate_problem(workdir)
 
     method = getattr(options, 'method', 'ladder')
+    if method == 'segmented':
+        return extract_segmented(name, workdir, goal_atoms, options)
     strategy = REPAIR_STRATEGIES[getattr(options, 'repair', 'full')]
     uses_master = method != 'ladder' and strategy['repair'] == 'ip'
     if uses_master:
@@ -359,12 +412,17 @@ def parse_arguments(argv):
     parser.add_argument('-t', '--max-time', type=int, default=1800,
                         help="time limit in seconds for the LP")
     parser.add_argument('-m', '--method', default='ladder',
-                        choices=['ladder', 'opsearch', 'hybrid'],
+                        choices=['ladder', 'opsearch', 'hybrid', 'segmented'],
                         help="how the counts become a plan: 'ladder' relaxes "
                              "them in rungs; 'opsearch' repairs them with "
                              "constraints learned from failed sequencing "
                              "attempts; 'hybrid' runs opsearch and falls back "
-                             "to the ladder when it finds no plan")
+                             "to the ladder when it finds no plan; 'segmented' "
+                             "solves a program with one count vector per gap "
+                             "between observations and refines it until its "
+                             "segments sequence")
+    parser.add_argument('--segmented-time', type=float, default=30.0,
+                        help="time limit in seconds for the segmented method")
     parser.add_argument('--repair', default='full',
                         choices=sorted(REPAIR_STRATEGIES),
                         help="repair strategy of opsearch and hybrid: 'full' "
