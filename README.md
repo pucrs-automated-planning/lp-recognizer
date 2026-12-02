@@ -151,7 +151,7 @@ Two methods turn the operator counts into a plan, selected with `-m` / `--method
 | `hybrid` | runs `opsearch` for a bounded time, then `ladder` if it found no plan | the CPLEX interactive optimizer |
 | `segmented` | solves a program with one count vector per gap between observations, and refines it until every gap sequences | the CPLEX interactive optimizer |
 
-Use `segmented` by default when CPLEX is available: on the sample reported below it finds a plan wherever the ladder does, in more noisy tasks, and it proves most of its plans optimal.
+Use `segmented` by default when CPLEX is available: in the measurements below it finds a plan in all but one of the tasks where the ladder does, and in more noisy tasks, and it proves most of its plans optimal.
 Use `ladder` when you need a plan in milliseconds or have no CPLEX.
 `opsearch` and `hybrid` are kept for comparison.
 The methods are described below, followed by results on the dataset.
@@ -344,22 +344,26 @@ Times exclude the first solve of the integer program (median 0.2 s).
 So the repair loop does not replace the ladder, and `hybrid` is the way to use it.
 `--repair first` was only measured on that sample of 120 tasks, where it solved 11.
 
-`--method segmented` was measured on every tenth task of the four data sets (823 tasks, 30 s limit, three concurrent workers), in the version without the repair and chaining heuristics:
+`--method segmented` was measured on all 8,232 tasks with a limit of 30 s per task and one process (4.4 hours in total):
 
 | method | plan found, clean | plan found, noisy | certified optimal, clean | certified optimal, noisy |
 | --- | --- | --- | --- | --- |
-| `segmented` | 100.0% | 91.8% | 97.6% | 86.6% |
-| `ladder` | 100.0% | 84.6% | 54.5% | 16.6% |
-| `opsearch --repair full` | 80.6% | 27.7% | 77.7% | 26.5% |
+| `segmented` | 100.0% | 94.6% | 98.1% | 87.8% |
+| `ladder` | 100.0% | 86.3% | 55.2% | 16.7% |
+| `opsearch --repair full` | 82.0% | 27.8% | 79.1% | 26.8% |
 
-On this sample `segmented` finds a plan in every task where the ladder does and in 32 more, with a median time of 0.28 s when it returns a plan.
-In 22 of the 36 noisy tasks without a plan the program is infeasible, which proves that no plan contains those observations in order.
-No bound exceeds the cost of a plan known from another method.
-The open cases are long segments in `dwr` and `sokoban`, where the program is slow to solve.
+- **Coverage.** `segmented` finds a plan in 364 tasks where the ladder does not, and misses one that the ladder finds.
+  Of the 239 noisy tasks without a plan, 207 have an infeasible program, which proves that no plan contains those observations in order; 32 end at the time limit.
+- **Plan cost.** Where both find a plan, `segmented` is cheaper than the ladder in 2,479 tasks and costlier in 50.
+- **Certificates.** The bound exceeds `h_c` in 59% of the tasks, by 3.7 on average, which is what lets the method certify plans that cost more than `h_c`.
+  371 plans come without the proof, at a median of 1.2 times the bound; 74 of them cost more than twice the bound.
+- **Runtime.** The median is 0.28 s and the mean 1.8 s when a plan is returned.
+- **Consistency.** Every plan passes VAL and contains the observations in order, and no bound exceeds the cost of a plan known from another method.
+- **Open cases.** `dwr` (61.9% certified) and `sokoban` (60.9% certified, 73.2% with a plan) have long segments, where the program is slow to solve; the other ten domains are certified in at least 95.5% of their tasks.
 
 ```bash
-./benchmark_segmented.py ../goal-plan-recognition-dataset sample --stride 10 --time-limit 30
-./analyse_segmented.py segmented-output/sample.json compare-output --by-domain
+./benchmark_segmented.py ../goal-plan-recognition-dataset full --time-limit 30
+./analyse_segmented.py segmented-output/full.json compare-output --by-domain
 ```
 
 ```bash
