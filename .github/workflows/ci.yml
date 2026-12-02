@@ -60,6 +60,9 @@ jobs:
       - name: OpSearch tests
         run: ./test_opsearch.py
 
+      - name: Segmented operator counting tests
+        run: ./test_segmented.py
+
       - name: Single instance test
         run: |
          ./test_instance.py -r delta \
