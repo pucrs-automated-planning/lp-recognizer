@@ -347,7 +347,7 @@ class Solution:
 
 
 def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
-                  cplex=None, name='segmented', cutoff=None):
+                  cplex=None, name='segmented', cutoff=None, root_algorithm=0):
     """Solve with the CPLEX interactive optimizer and read the solution back.
 
     With ``cutoff`` only solutions of at most that objective value are wanted;
@@ -365,6 +365,10 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
                 'set timelimit %g' % time_limit,
                 'set mip tolerances mipgap %g' % gap,
                 'set mip tolerances absmipgap 0']
+    if root_algorithm:
+        # 4 is the barrier method, which solves the root relaxation of large
+        # programs faster than the default dual simplex.
+        commands.append('set mip strategy startalgorithm %d' % root_algorithm)
     if cutoff is not None:
         commands.append('set mip tolerances uppercutoff %g' % (cutoff + 0.5))
     commands += ['optimize', 'write %s.sol' % name, 'quit']
@@ -760,7 +764,8 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
               gap=0.0, threads=1, refine=True, explain=True, merge=True,
               merge_limit=300, merges=(), fallback=True,
               fallback_expansions=50000, explanations=1, merge_budget=40000,
-              repair=True, repair_expansions=5000, static_merges=0):
+              repair=True, repair_expansions=5000, static_merges=0,
+              root_algorithm=0):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -843,6 +848,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         limit = solve_limit if incumbent is not None else max(solve_limit,
                                                               0.6 * time_limit)
         solution = solve_program(program, task, workdir, gap=gap, threads=threads,
+                                 root_algorithm=root_algorithm,
                                  time_limit=min(limit, remaining), cutoff=cutoff)
         result.solves += 1
         result.solve_time += solution.time
