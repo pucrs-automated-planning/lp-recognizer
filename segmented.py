@@ -1032,8 +1032,46 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
 
 
 def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=60.0,
-                       max_selections=20, **options):
+                       max_selections=20, prevail_support='both', quick_share=0.15,
+                       **options):
     """The cheapest plan when leaving an observation unexplained costs ``skip_penalty``.
+
+    See ``tolerant_search`` for the method and the result. The prevail-support
+    constraints make the program far larger on some tasks and are what closes
+    the gap on others, and each variant is quick when it is the right one. With
+    ``prevail_support='both'`` the program without them gets ``quick_share`` of
+    the time first, and the full program the rest when that proves nothing;
+    the better plan and the higher bound of the two are returned.
+    """
+    if prevail_support != 'both':
+        return tolerant_search(task, observations, workdir, skip_penalty, time_limit,
+                               max_selections, prevail_support, **options)
+    started = time.time()
+    quick = tolerant_search(task, observations, workdir, skip_penalty,
+                            max(2.0, quick_share * time_limit), max_selections,
+                            False, **options)
+    if quick.status in ('solved', 'infeasible'):
+        return quick
+    full = tolerant_search(task, observations, workdir, skip_penalty,
+                           max(2.0, time_limit - (time.time() - started)),
+                           max_selections, True, **options)
+    if full.status in ('solved', 'infeasible'):
+        return full
+    best, other = ((quick, full) if full.penalised_cost is None or (
+        quick.penalised_cost is not None and quick.penalised_cost < full.penalised_cost)
+        else (full, quick))
+    bounds = [bound for bound in (quick.lower_bound, full.lower_bound) if bound is not None]
+    best.lower_bound = max(bounds) if bounds else None
+    best.selections = quick.selections + full.selections
+    if (best.penalised_cost is not None and best.lower_bound is not None
+            and best.penalised_cost <= best.lower_bound):
+        best.status = 'solved'
+    return best
+
+
+def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0,
+                    max_selections=20, prevail_support=True, **options):
+    """One search for the cheapest plan with skippable observations.
 
     One solve of the segmented program with skippable observations selects the
     observations to keep and bounds the total (the cost of the plan plus the
@@ -1061,7 +1099,8 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
         if remaining <= 1.0:
             break
         program = build_program(task, observations, max_skipped=len(observations),
-                                skip_penalty=skip_penalty, extra_rows=excluded)
+                                skip_penalty=skip_penalty, extra_rows=excluded,
+                                prevail_support=prevail_support)
         choice = solve_program(program, task, workdir, name='selection',
                                time_limit=max(1.0, min(remaining / 3.0, time_limit / 4.0)))
         selections += 1
@@ -1085,7 +1124,8 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
             kept = choice.kept
         remaining = time_limit - (time.time() - started)
         result = recognise(task, [observations[index] for index in kept], workdir,
-                           time_limit=max(1.0, remaining / 2.0), **options)
+                           time_limit=max(1.0, remaining / 2.0),
+                           prevail_support=prevail_support, **options)
         result.skipped = [index for index in everything if index not in set(kept)]
         if result.plan is not None:
             total = result.cost + skip_penalty * len(result.skipped)

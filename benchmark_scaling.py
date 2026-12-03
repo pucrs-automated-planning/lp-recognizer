@@ -72,14 +72,16 @@ def run(directory, domain, name, tag, arguments):
         record.update(num_operators=len(task.operators), num_variables=len(task.fact_names),
                       executed_length=len(executed), num_observations=len(names),
                       injected=injected)
-        cost, status, elapsed = baseline_compiled.optimal_complying_cost(
-            workdir, names, max_time=int(arguments.time_limit),
-            skip_penalty=arguments.penalty)
+        cost, status, elapsed = (None, 'skipped', 0.0) if arguments.skip_compiled else \
+            baseline_compiled.optimal_complying_cost(
+                workdir, names, max_time=int(arguments.time_limit),
+                skip_penalty=arguments.penalty)
         record['compiled'] = {'cost': cost, 'status': status, 'time': elapsed}
         started = time.time()
         result = segmented.recognise_tolerant(task, names, workdir,
                                               skip_penalty=arguments.penalty,
-                                              time_limit=arguments.time_limit)
+                                              time_limit=arguments.time_limit,
+                                              prevail_support=False if arguments.no_prevail else 'both')
         entry = {'status': result.status, 'cost': result.cost,
                  'penalised_cost': result.penalised_cost,
                  'lower_bound': result.lower_bound, 'skipped': list(result.skipped),
@@ -108,6 +110,9 @@ def main(argv):
     parser.add_argument('--observed', type=float, default=0.5)
     parser.add_argument('--penalty', type=int, default=2)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--no-prevail', action='store_true',
+                        help="leave the prevail-support constraints out")
+    parser.add_argument('--skip-compiled', action='store_true')
     arguments = parser.parse_args(argv)
     os.makedirs(OUT, exist_ok=True)
     partial = os.path.join(OUT, arguments.tag + '.jsonl')
