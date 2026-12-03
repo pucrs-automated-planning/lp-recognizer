@@ -37,6 +37,10 @@ from master_problem import find_cplex
 from plan_sequencer import sequence_with_fallback
 
 
+class OutOfTime(Exception):
+    """The time limit was reached before the program was built."""
+
+
 class Unsupported(Exception):
     """The task uses a feature the segmented program does not model."""
 
@@ -155,7 +159,8 @@ def merged_transitions(task, merge, domain):
 
 def build_program(task, observations, start=None, prevail_support=True,
                   count_bound=1000, relax_states=False, extra_rows=(),
-                  merges=(), max_skipped=0, skip_penalty=0):
+                  merges=(), max_skipped=0, skip_penalty=0,
+                  deadline=None):
     """The segmented program for ``observations`` from state ``start``.
 
     ``prevail_support`` adds, for each operator and each of its preconditions,
@@ -237,6 +242,8 @@ def build_program(task, observations, start=None, prevail_support=True,
         return 'm%d_%d_%d' % (number, segment, key)
 
     for segment in range(num_segments):
+        if deadline is not None and time.time() > deadline:
+            raise OutOfTime("time limit reached while building the program")
         for var in range(len(domain)):
             total = Expression()
             for value in range(domain[var]):
@@ -886,8 +893,12 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
     while True:
         result.iterations += 1
         build_started = time.time()
-        program = build_program(task, observations, prevail_support=prevail_support,
-                                extra_rows=extra_rows, merges=merges)
+        try:
+            program = build_program(task, observations, prevail_support=prevail_support,
+                                    extra_rows=extra_rows, merges=merges,
+                                    deadline=started + time_limit)
+        except OutOfTime:
+            return finish('time-limit')
         if extra_binaries:
             lines = [' ' + ' '.join(extra_binaries[position:position + 8])
                      for position in range(0, len(extra_binaries), 8)]
@@ -1098,9 +1109,13 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
             break
-        program = build_program(task, observations, max_skipped=len(observations),
-                                skip_penalty=skip_penalty, extra_rows=excluded,
-                                prevail_support=prevail_support)
+        try:
+            program = build_program(task, observations, max_skipped=len(observations),
+                                    skip_penalty=skip_penalty, extra_rows=excluded,
+                                    prevail_support=prevail_support,
+                                    deadline=started + time_limit)
+        except OutOfTime:
+            break
         choice = solve_program(program, task, workdir, name='selection',
                                time_limit=max(1.0, min(remaining / 3.0, time_limit / 4.0)))
         selections += 1
