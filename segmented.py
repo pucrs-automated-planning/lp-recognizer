@@ -155,7 +155,7 @@ def merged_transitions(task, merge, domain):
 
 def build_program(task, observations, start=None, prevail_support=True,
                   count_bound=1000, relax_states=False, extra_rows=(),
-                  merges=()):
+                  merges=(), max_skipped=0, skip_penalty=0):
     """The segmented program for ``observations`` from state ``start``.
 
     ``prevail_support`` adds, for each operator and each of its preconditions,
@@ -165,13 +165,21 @@ def build_program(task, observations, start=None, prevail_support=True,
     learned from failed sequencing attempts, as LP-format text. ``merges`` are
     tuples of variables whose joint value gets its own net-change constraints,
     which see orderings that the single variables cannot.
+
+    With ``max_skipped`` above zero, up to that many observations may be left
+    unexplained (noise): a skipped observation requires nothing and changes
+    nothing, so its two segments act as one. The cost of the explained
+    observations is then part of the objective, and ``observation_cost`` is 0.
     """
+    if max_skipped and merges:
+        raise Unsupported("merges with skippable observations")
     start = task.init if start is None else start
     always_p, sometimes_p, always_c, sometimes_c = effect_lists(task)
     domain = [len(names) for names in task.fact_names]
     num_segments = len(observations) + 1
     rows, binaries, generals, continuous = [], [], set(), []
     objective = Expression()
+    soft_begin = set()
 
     def y(segment, index):
         name = 'y%d_%d' % (segment, index)
@@ -186,9 +194,29 @@ def build_program(task, observations, start=None, prevail_support=True,
         if segment == 0:
             return Expression(constant=1 if start[var] == value else 0)
         post = observed[segment - 1].get(var)
-        if post is not None:
+        if post is None:
+            return end_atom(segment - 1, var, value)
+        if not max_skipped:
             return Expression(constant=1 if post == value else 0)
-        return end_atom(segment - 1, var, value)
+        # The effect of the observation if it is kept, the old value if not.
+        name = 'b%d_%d_%d' % (segment, var, value)
+        if name not in soft_begin:
+            soft_begin.add(name)
+            binaries.append(name)
+            kept = 'k%d' % (segment - 1)
+            previous = 's%d_%d_%d' % (segment - 1, var, value)
+            tag = '%d_%d_%d' % (segment, var, value)
+            rows.append(format_row('ba' + tag, Expression(
+                {name: 1, previous: -1, kept: 1}), '>=', 0))
+            rows.append(format_row('bb' + tag, Expression(
+                {name: 1, previous: -1, kept: -1}), '<=', 0))
+            if post == value:
+                rows.append(format_row('bc' + tag, Expression({name: 1, kept: -1}),
+                                       '>=', 0))
+            else:
+                rows.append(format_row('bc' + tag, Expression({name: 1, kept: 1}),
+                                       '<=', 1))
+        return Expression({name: 1})
 
     observed_effects = []
     observation_cost = 0
@@ -237,8 +265,13 @@ def build_program(task, observations, start=None, prevail_support=True,
 
         if segment < len(observations):
             for var, value in preconditions(task.by_name[observations[segment]]):
-                rows.append(format_row('o%d_%d' % (segment, var),
-                                       end_atom(segment, var, value), '=', 1))
+                if max_skipped:
+                    required = end_atom(segment, var, value)
+                    required.add(Expression({'k%d' % segment: -1}))
+                    rows.append(format_row('o%d_%d' % (segment, var), required, '>=', 0))
+                else:
+                    rows.append(format_row('o%d_%d' % (segment, var),
+                                           end_atom(segment, var, value), '=', 1))
         else:
             for var, value in task.goal:
                 rows.append(format_row('g%d' % var, end_atom(segment, var, value), '=', 1))
@@ -312,7 +345,23 @@ def build_program(task, observations, start=None, prevail_support=True,
             if operator.cost:
                 objective.add(Expression({name: operator.cost}))
 
-    pieces = ['+ %g %s' % (cost, name) for name, cost in objective.terms.items()]
+    if max_skipped:
+        kept = Expression()
+        for number, name in enumerate(observations):
+            binaries.append('k%d' % number)
+            kept.add(Expression({'k%d' % number: 1}))
+            if task.by_name[name].cost:
+                objective.add(Expression({'k%d' % number: task.by_name[name].cost}))
+        rows.append(format_row('kept', kept, '>=', len(observations) - max_skipped))
+        observation_cost = 0
+        if skip_penalty:
+            # Each skipped observation costs skip_penalty: a constant for all
+            # of them, taken back for the ones that are kept.
+            for number in range(len(observations)):
+                objective.add(Expression({'k%d' % number: -skip_penalty}))
+            observation_cost = skip_penalty * len(observations)
+    pieces = ['%s %g %s' % ('-' if cost < 0 else '+', abs(cost), name)
+              for name, cost in objective.terms.items()]
     if not pieces:
         pieces = ['+ 0 %s' % y(0, 0)]
     text = ['Minimize', ' obj:']

@@ -7,6 +7,10 @@ Each recogniser accepts the goals whose difference between a value with the
 observations and a value without them is minimal among the candidates:
 
     counts     h_c - h           operator counting (Santos et al. 2021)
+    counts-f2  the same with their noise filter at 20%
+    skip10/20  the segmented value when 10% or 20% of the observations may be
+               skipped, against seg (or against h for skip20/h)
+    penalty2/4 the segmented value when a skipped observation costs 2 or 4
     segmented  seg_obs - seg     one solve of the segmented program
     seg/h      seg_obs - h       the segmented value against h
     best/h     max(seg_obs, h_c) - h
@@ -25,13 +29,18 @@ import sys
 
 RECOGNISERS = [('counts', 'h_c', 'h'), ('segmented', 'seg_obs', 'seg'),
                ('seg/h', 'seg_obs', 'h'), ('best/h', 'best_obs', 'h'),
-               ('seg/exact', 'seg_obs', 'cost'), ('exact', 'cost_obs', 'cost')]
+               ('seg/exact', 'seg_obs', 'cost'), ('exact', 'cost_obs', 'cost'),
+               ('counts-f2', 'h_c_f2', 'h'), ('skip10', 'seg_skip1', 'seg'),
+               ('skip20', 'seg_skip2', 'seg'), ('skip20/h', 'seg_skip2', 'h'),
+               ('penalty2', 'seg_pen2', 'seg'), ('penalty4', 'seg_pen4', 'seg')]
 
 
 def infeasible(entry, with_obs):
     """Whether the value with the observations proves that no plan complies."""
     if with_obs in ('seg_obs', 'best_obs'):
         return entry.get('seg_obs_status') == 'infeasible'
+    if with_obs.startswith(('seg_skip', 'seg_pen')):
+        return entry.get(with_obs + '_status') == 'infeasible'
     if with_obs == 'cost_obs':
         return entry.get('cost_obs') is None and entry.get('exact_obs')
     return False
@@ -58,6 +67,8 @@ def report(title, records):
     print('%s: %d tasks, %.1f candidate goals' % (
         title, len(records), statistics.mean(len(r['hypotheses']) for r in records)))
     for name, with_obs, without in RECOGNISERS:
+        if not any(with_obs in entry for r in records for entry in r['hypotheses']):
+            continue
         rows = []
         for record in records:
             accepted = accepted_goals(record, with_obs, without)
