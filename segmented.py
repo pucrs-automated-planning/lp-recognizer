@@ -160,7 +160,7 @@ def merged_transitions(task, merge, domain):
 def build_program(task, observations, start=None, prevail_support=True,
                   count_bound=1000, relax_states=False, extra_rows=(),
                   merges=(), max_skipped=0, skip_penalty=0,
-                  deadline=None):
+                  deadline=None, cost_cuts=()):
     """The segmented program for ``observations`` from state ``start``.
 
     ``prevail_support`` adds, for each operator and each of its preconditions,
@@ -367,6 +367,17 @@ def build_program(task, observations, start=None, prevail_support=True,
             for number in range(len(observations)):
                 objective.add(Expression({'k%d' % number: -skip_penalty}))
             observation_cost = skip_penalty * len(observations)
+        # (kept, cost): a plan that contains the observations of ``kept``, and
+        # possibly others, costs at least ``cost``. The cost of the plan is the
+        # objective with the penalties taken out.
+        for number, (indices, cost) in enumerate(cost_cuts):
+            row = Expression()
+            row.add(objective)
+            row.add(Expression({'k%d' % index: skip_penalty
+                                for index in range(len(observations))}))
+            row.add(Expression({'k%d' % index: -cost for index in indices}))
+            rows.append(format_row('cc%d' % number, row, '>=',
+                                   cost - cost * len(indices)))
     pieces = ['%s %g %s' % ('-' if cost < 0 else '+', abs(cost), name)
               for name, cost in objective.terms.items()]
     if not pieces:
@@ -1099,6 +1110,8 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
     """
     started = time.time()
     excluded = []
+    cost_cuts = []
+    tried = set()
     best = None                     # (total, result)
     lower_bound = None
     exact = True                    # every excluded selection was settled exactly
@@ -1113,7 +1126,7 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
             program = build_program(task, observations, max_skipped=len(observations),
                                     skip_penalty=skip_penalty, extra_rows=excluded,
                                     prevail_support=prevail_support,
-                                    deadline=started + time_limit)
+                                    deadline=started + time_limit, cost_cuts=cost_cuts)
         except OutOfTime:
             break
         choice = solve_program(program, task, workdir, name='selection',
@@ -1149,15 +1162,20 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
             if exact and lower_bound is not None and best[0] <= lower_bound:
                 status = 'solved'
                 break
-        if result.status not in ('solved', 'infeasible'):
-            exact = False
         if choice.counts is None:
             break
-        # Ask for a selection other than this one.
-        row = {'k%d' % index: 1 for index in kept}
-        row.update({'k%d' % index: -1 for index in result.skipped})
-        excluded.append(format_row('x%d' % selections, Expression(row),
-                                   '<=', len(kept) - 1))
+        # What this selection taught: a plan that contains these observations
+        # is at least this expensive, whatever else it contains.
+        if result.status == 'infeasible':
+            excluded.append(format_row('x%d' % selections,
+                                       Expression({'k%d' % index: 1 for index in kept}),
+                                       '<=', len(kept) - 1))
+        elif result.lower_bound is not None:
+            cost_cuts.append((list(kept), int(math.ceil(result.lower_bound - 1e-6))))
+        if result.status not in ('solved', 'infeasible'):
+            if tuple(kept) in tried:
+                break               # the same selection again, and still unsettled
+            tried.add(tuple(kept))
     if best is None:
         return SegmentedResult(status=status, lower_bound=lower_bound,
                                selections=selections, skipped=[])
