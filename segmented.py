@@ -781,6 +781,7 @@ class SegmentedResult:
     fallback_time: float = 0.0
     skipped: list = field(default_factory=list)   # indices of unexplained observations
     selections: int = 0             # sets of observations tried by recognise_tolerant
+    penalised_cost: int = None      # plan cost plus the penalties of the skipped ones
 
 
 def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars):
@@ -1031,22 +1032,31 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
 
 
 def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=60.0,
-                       max_selections=5, **options):
-    """A plan that explains the observations worth explaining, and which they are.
+                       max_selections=20, **options):
+    """The cheapest plan when leaving an observation unexplained costs ``skip_penalty``.
 
-    Every observation may be skipped at a cost of ``skip_penalty``. One solve of
-    the segmented program with skippable observations selects the observations
-    to keep; ``recognise`` then looks for a plan that contains exactly those, in
-    order. When no plan contains them, that selection is excluded and another
-    one is made, up to ``max_selections`` times. ``skipped`` in the result lists
-    the indices of the observations left unexplained. The lower bound and the
-    status are those of the plan for the kept observations: 'solved' means it
-    is the cheapest plan that contains them, not that the selection is optimal.
+    One solve of the segmented program with skippable observations selects the
+    observations to keep and bounds the total (the cost of the plan plus the
+    penalties) from below; ``recognise`` then looks for the cheapest plan that
+    contains exactly those, in order. When the total of that plan is above the
+    bound, the selection is excluded and another one is made, until the bound
+    reaches the best total found, the time runs out, or ``max_selections``
+    selections were tried.
+
+    ``skipped`` in the result lists the indices of the observations left
+    unexplained, ``penalised_cost`` is the total and ``lower_bound`` bounds
+    that total. The status is 'solved' when the total is proven minimal over
+    all selections and 'incumbent' for a plan without that proof.
     """
     started = time.time()
     excluded = []
-    result = SegmentedResult(status='time-limit')
-    for selection in range(max_selections):
+    best = None                     # (total, result)
+    lower_bound = None
+    exact = True                    # every excluded selection was settled exactly
+    status = 'time-limit'
+    selections = 0
+    everything = list(range(len(observations)))
+    while selections < max_selections:
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
             break
@@ -1054,21 +1064,53 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
                                 skip_penalty=skip_penalty, extra_rows=excluded)
         choice = solve_program(program, task, workdir, name='selection',
                                time_limit=max(1.0, min(remaining / 3.0, time_limit / 4.0)))
+        selections += 1
         if choice.status == 'infeasible':
-            result.status = 'infeasible'
+            # No selection is left: the best one found, if any, is optimal.
+            status = 'solved' if exact and best is not None else 'infeasible'
+            if exact and best is not None:
+                lower_bound = best[0]
             break
-        kept = (choice.kept if choice.kept is not None and choice.counts is not None
-                else list(range(len(observations))))
+        if exact and choice.bound is not None:
+            bound = math.ceil(choice.bound - 1e-6) + program.observation_cost
+            lower_bound = bound if lower_bound is None else max(lower_bound, bound)
+            if best is not None and lower_bound >= best[0]:
+                status = 'solved'
+                break
+        if choice.counts is None:
+            if best is not None:
+                break
+            kept = []               # no selection in time: fall back to no observations
+        else:
+            kept = choice.kept
         remaining = time_limit - (time.time() - started)
         result = recognise(task, [observations[index] for index in kept], workdir,
-                           time_limit=max(1.0, remaining), **options)
-        result.selections = selection + 1
-        result.skipped = [index for index in range(len(observations))
-                          if index not in set(kept)]
-        if result.plan is not None or not kept or choice.counts is None:
+                           time_limit=max(1.0, remaining / 2.0), **options)
+        result.skipped = [index for index in everything if index not in set(kept)]
+        if result.plan is not None:
+            total = result.cost + skip_penalty * len(result.skipped)
+            if best is None or total < best[0]:
+                best = (total, result)
+            if exact and lower_bound is not None and best[0] <= lower_bound:
+                status = 'solved'
+                break
+        if result.status not in ('solved', 'infeasible'):
+            exact = False
+        if choice.counts is None:
             break
-        # No plan contains this selection: ask for a different one.
-        excluded.append(format_row('x%d' % selection,
-                                   Expression({'k%d' % index: 1 for index in kept}),
+        # Ask for a selection other than this one.
+        row = {'k%d' % index: 1 for index in kept}
+        row.update({'k%d' % index: -1 for index in result.skipped})
+        excluded.append(format_row('x%d' % selections, Expression(row),
                                    '<=', len(kept) - 1))
+    if best is None:
+        return SegmentedResult(status=status, lower_bound=lower_bound,
+                               selections=selections, skipped=[])
+    total, result = best
+    result.penalised_cost = total
+    # The bound of the last solve holds for the selections not yet excluded,
+    # so the bound over all of them is no higher than the best total found.
+    result.lower_bound = lower_bound if lower_bound is None else min(lower_bound, total)
+    result.selections = selections
+    result.status = 'solved' if status == 'solved' else 'incumbent'
     return result

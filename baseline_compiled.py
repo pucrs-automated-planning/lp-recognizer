@@ -30,11 +30,18 @@ from benchmark_segmented import OUT, tasks
 from sas_task import parse_sas
 
 
-def compile_observations(sas_in, sas_out, observations):
-    """Write the task of ``sas_in`` with ``observations`` compiled in."""
+def compile_observations(sas_in, sas_out, observations, skip_penalty=0):
+    """Write the task of ``sas_in`` with ``observations`` compiled in.
+
+    With ``skip_penalty`` above zero, each observation also gets an operator
+    that advances the counter without explaining it, at that cost.
+    """
     with open(sas_in) as source:
         lines = source.read().split('\n')
     position = lines.index('end_metric') + 1
+    unit_costs = lines[position - 2] == '0'
+    if skip_penalty:
+        lines[position - 2] = '1'
     num_variables = int(lines[position])
     counter = num_variables
     lines[position] = str(num_variables + 1)
@@ -57,6 +64,8 @@ def compile_observations(sas_in, sas_out, observations):
     index = first + 1
     while lines[index] == 'begin_operator':
         end = lines.index('end_operator', index)
+        if skip_penalty and unit_costs:
+            lines[end - 1] = '1'
         blocks.setdefault(lines[index + 1].strip(), lines[index:end + 1])
         index = end + 1
     copies = []
@@ -68,16 +77,23 @@ def compile_observations(sas_in, sas_out, observations):
         block[effects] = str(int(block[effects]) + 1)
         block.insert(effects + 1, '0 %d %d %d' % (counter, number, number + 1))
         copies += block
-    lines[first] = str(int(lines[first]) + len(observations))
+        if skip_penalty:
+            copies += ['begin_operator', 'skip%d' % (number + 1), '0', '1',
+                       '0 %d %d %d' % (counter, number, number + 1),
+                       str(skip_penalty), 'end_operator']
+    lines[first] = str(int(lines[first]) + len(observations)
+                       * (2 if skip_penalty else 1))
     lines[index:index] = copies
     with open(sas_out, 'w') as out:
         out.write('\n'.join(lines))
 
 
-def optimal_complying_cost(workdir, observations, max_time=30, search='astar(lmcut())'):
+def optimal_complying_cost(workdir, observations, max_time=30, search='astar(lmcut())',
+                           skip_penalty=0):
     """(cost or None, status, seconds) for the cheapest complying plan."""
     compile_observations(os.path.join(workdir, 'output.sas'),
-                         os.path.join(workdir, 'compiled.sas'), observations)
+                         os.path.join(workdir, 'compiled.sas'), observations,
+                         skip_penalty)
     command = [sys.executable, os.path.join(extract_plan.FD_PATH, 'fast-downward.py'),
                '--search-time-limit', '%ds' % max_time, '--plan-file', 'compiled_plan',
                'compiled.sas', '--search', search]

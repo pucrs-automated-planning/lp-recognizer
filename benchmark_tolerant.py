@@ -2,7 +2,7 @@
 """Plan recognition from noisy observations: which plan, and which observations.
 
 Usage: ./benchmark_tolerant.py <base_path> <tag> [--stride N] [--offset K]
-        [--time-limit S] [--only substring]
+        [--time-limit S] [--only substring] [--only-tolerant]
 
 Runs on the noisy sets, whose archives list the injected actions in
 obs_noisy.dat and whose clean, fully observed counterparts give the plan the
@@ -13,7 +13,9 @@ agent executed. For every task four plans are computed for the true goal:
                (segmented.recognise_tolerant)
     blind      no observations at all: an optimal plan for the goal
 
-Each record holds, per method, the status and cost, the observations skipped,
+The cost of the cheapest plan when a skipped observation costs 2 or 4 is also
+computed exactly, by compiling the observations and a paid skip for each into
+the task (baseline_compiled). Each record holds, per method, the status and cost, the observations skipped,
 and the overlap of the plan with the executed one. Records go to
 segmented-output/<tag>.jsonl as they finish (the run resumes from that file)
 and to segmented-output/<tag>.json at the end.
@@ -28,6 +30,7 @@ import sys
 import tarfile
 import time
 
+import baseline_compiled
 import extract_plan
 import segmented
 from benchmark_segmented import OUT, tasks
@@ -67,7 +70,8 @@ def overlap(plan, executed):
 def summarise(task, workdir, result, observations, executed, elapsed):
     entry = {'status': result.status, 'cost': result.cost,
              'lower_bound': result.lower_bound, 'skipped': list(result.skipped),
-             'time': elapsed}
+             'time': elapsed, 'selections': result.selections,
+             'penalised_cost': result.penalised_cost}
     if result.plan:
         kept = [name for index, name in enumerate(observations)
                 if index not in set(result.skipped)]
@@ -80,7 +84,7 @@ def summarise(task, workdir, result, observations, executed, elapsed):
     return entry
 
 
-def run(base_path, job, obs, archive, tag, time_limit):
+def run(base_path, job, obs, archive, tag, time_limit, only_tolerant=False):
     instance = os.path.basename(archive).replace('.tar.bz2', '')
     record = {'job': job, 'observability': obs, 'instance': instance}
     workdir = os.path.join(OUT, 'work', tag, job, instance)
@@ -116,12 +120,21 @@ def run(base_path, job, obs, archive, tag, time_limit):
             ('blind', lambda: segmented.recognise(task, [], workdir,
                                                   time_limit=time_limit)))
         for name, method in methods:
+            if only_tolerant and name in ('strict', 'blind'):
+                continue
             method_started = time.time()
             result = method()
             if name == 'blind':
                 result.skipped = list(range(len(observations)))
             record[name] = summarise(task, workdir, result, observations, executed,
                                      time.time() - method_started)
+        # The exact optimum of the same objective: the observations compiled
+        # into the task with a paid skip for each, solved by A* with LM-cut.
+        for penalty in (2, 4):
+            cost, status, elapsed = baseline_compiled.optimal_complying_cost(
+                workdir, observations, max_time=int(time_limit), skip_penalty=penalty)
+            record['compiled%d' % penalty] = {'cost': cost, 'status': status,
+                                              'time': elapsed}
     except Exception as error:                        # keep the batch going
         record['error'] = repr(error)
     record['time'] = time.time() - started
@@ -142,6 +155,8 @@ def main(argv):
     parser.add_argument('--offset', type=int, default=0)
     parser.add_argument('--time-limit', type=float, default=20.0)
     parser.add_argument('--only', default=None)
+    parser.add_argument('--only-tolerant', action='store_true',
+                        help="skip the strict and the blind plans")
     arguments = parser.parse_args(argv)
     os.makedirs(OUT, exist_ok=True)
     partial = os.path.join(OUT, arguments.tag + '.jsonl')
@@ -157,7 +172,7 @@ def main(argv):
             if 'noisy' not in job or (job, instance) in done:
                 continue
             record = run(arguments.base_path, job, obs, archive, arguments.tag,
-                         arguments.time_limit)
+                         arguments.time_limit, arguments.only_tolerant)
             records.append(record)
             out.write(json.dumps(record) + '\n')
             out.flush()
