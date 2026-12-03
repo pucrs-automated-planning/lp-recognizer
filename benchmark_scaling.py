@@ -75,8 +75,10 @@ def run(directory, domain, name, tag, arguments):
         cost, status, elapsed = (None, 'skipped', 0.0) if arguments.skip_compiled else \
             baseline_compiled.optimal_complying_cost(
                 workdir, names, max_time=int(arguments.time_limit),
-                skip_penalty=arguments.penalty)
+                skip_penalty=arguments.penalty, search=arguments.search)
         record['compiled'] = {'cost': cost, 'status': status, 'time': elapsed}
+        if arguments.skip_segmented:
+            raise StopIteration
         started = time.time()
         result = segmented.recognise_tolerant(task, names, workdir,
                                               skip_penalty=arguments.penalty,
@@ -89,6 +91,8 @@ def run(directory, domain, name, tag, arguments):
         if result.plan:
             entry['precision'], entry['recall'] = overlap(result.plan, executed)
         record['segmented'] = entry
+    except StopIteration:
+        pass
     except Exception as error:                        # keep the batch going
         record['error'] = repr(error)
     shutil.rmtree(workdir, ignore_errors=True)
@@ -113,6 +117,9 @@ def main(argv):
     parser.add_argument('--no-prevail', action='store_true',
                         help="leave the prevail-support constraints out")
     parser.add_argument('--skip-compiled', action='store_true')
+    parser.add_argument('--skip-segmented', action='store_true')
+    parser.add_argument('--search', default='astar(lmcut())',
+                        help="Fast Downward search for the compiled task")
     arguments = parser.parse_args(argv)
     os.makedirs(OUT, exist_ok=True)
     partial = os.path.join(OUT, arguments.tag + '.jsonl')
