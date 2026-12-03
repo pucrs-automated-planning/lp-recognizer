@@ -3,7 +3,7 @@
 
 Usage:
     ./benchmark_goal_recognition.py <base_path> <tag> [--stride N] [--time-limit S]
-        [--workers W] [--only substring]
+        [--workers W] [--only substring] [--offset K] [--no-exact]
 
 For every candidate goal of a task, three pairs of values are computed, each
 with and without the observations: the operator-counting values h_c and h of
@@ -65,7 +65,7 @@ def first_bound(task, observations, workdir, time_limit):
 
 
 def run(item):
-    job, obs, archive, tag, time_limit = item
+    job, obs, archive, tag, time_limit, exact = item
     instance = os.path.basename(archive).replace('.tar.bz2', '')
     record = {'job': job, 'observability': obs, 'instance': instance, 'hypotheses': []}
     workdir = os.path.join(OUT, 'work', tag, job, instance)
@@ -105,6 +105,9 @@ def run(item):
                 entry[key], entry[key + '_status'] = first_bound(task, sequence, workdir,
                                                                  time_limit)
                 entry['time_' + key] = time.time() - solve_started
+            if not exact:
+                record['hypotheses'].append(entry)
+                continue
             # Exact costs: the compiled task first, the segmented method second.
             exact_started = time.time()
             cost, status, _ = baseline_compiled.optimal_complying_cost(
@@ -140,8 +143,11 @@ def main(argv):
     parser.add_argument('--time-limit', type=float, default=10.0)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--only', default=None)
+    parser.add_argument('--no-exact', action='store_true',
+                        help="skip the exact costs, the slowest values")
     arguments = parser.parse_args(argv)
-    items = [(job, obs, archive, arguments.tag, arguments.time_limit)
+    items = [(job, obs, archive, arguments.tag, arguments.time_limit,
+              not arguments.no_exact)
              for job, obs, archive in tasks(arguments.base_path, arguments.stride,
                                             arguments.offset, arguments.only)]
     os.makedirs(OUT, exist_ok=True)

@@ -393,6 +393,7 @@ class Solution:
     counts: list = None          # per segment: {operator index: count}
     states: list = None          # per segment: complete state at its end
     time: float = 0.0
+    kept: list = None            # indices of the observations that are not skipped
 
 
 def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
@@ -446,6 +447,7 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
     optimal = header.get('solutionStatusString') == 'integer optimal solution'
     counts = [dict() for _ in range(program.num_segments)]
     states = [[None] * len(task.fact_names) for _ in range(program.num_segments)]
+    kept = []
     for variable in root.find('variables'):
         value = float(variable.get('value'))
         if value < 0.5:
@@ -457,10 +459,12 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
         elif label[0] == 's':
             segment, var, atom = label[1:].split('_')
             states[int(segment)][int(var)] = int(atom)
+        elif label[0] == 'k':
+            kept.append(int(label[1:]))
     if optimal and gap == 0.0:
         bound = objective
     return Solution('optimal' if optimal else 'feasible', objective, bound, counts,
-                    [tuple(state) for state in states], elapsed)
+                    [tuple(state) for state in states], elapsed, sorted(kept))
 
 
 @dataclass
@@ -775,6 +779,8 @@ class SegmentedResult:
     merges: list = field(default_factory=list)
     source: str = None              # 'segments', 'repair' or 'ladder'
     fallback_time: float = 0.0
+    skipped: list = field(default_factory=list)   # indices of unexplained observations
+    selections: int = 0             # sets of observations tried by recognise_tolerant
 
 
 def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars):
@@ -1022,3 +1028,47 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
             return finish('segment-unproven' if unproven else 'segment-failed')
         if result.iterations >= max_iterations:
             return finish('iteration-limit')
+
+
+def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=60.0,
+                       max_selections=5, **options):
+    """A plan that explains the observations worth explaining, and which they are.
+
+    Every observation may be skipped at a cost of ``skip_penalty``. One solve of
+    the segmented program with skippable observations selects the observations
+    to keep; ``recognise`` then looks for a plan that contains exactly those, in
+    order. When no plan contains them, that selection is excluded and another
+    one is made, up to ``max_selections`` times. ``skipped`` in the result lists
+    the indices of the observations left unexplained. The lower bound and the
+    status are those of the plan for the kept observations: 'solved' means it
+    is the cheapest plan that contains them, not that the selection is optimal.
+    """
+    started = time.time()
+    excluded = []
+    result = SegmentedResult(status='time-limit')
+    for selection in range(max_selections):
+        remaining = time_limit - (time.time() - started)
+        if remaining <= 1.0:
+            break
+        program = build_program(task, observations, max_skipped=len(observations),
+                                skip_penalty=skip_penalty, extra_rows=excluded)
+        choice = solve_program(program, task, workdir, name='selection',
+                               time_limit=max(1.0, min(remaining / 3.0, time_limit / 4.0)))
+        if choice.status == 'infeasible':
+            result.status = 'infeasible'
+            break
+        kept = (choice.kept if choice.kept is not None and choice.counts is not None
+                else list(range(len(observations))))
+        remaining = time_limit - (time.time() - started)
+        result = recognise(task, [observations[index] for index in kept], workdir,
+                           time_limit=max(1.0, remaining), **options)
+        result.selections = selection + 1
+        result.skipped = [index for index in range(len(observations))
+                          if index not in set(kept)]
+        if result.plan is not None or not kept or choice.counts is None:
+            break
+        # No plan contains this selection: ask for a different one.
+        excluded.append(format_row('x%d' % selection,
+                                   Expression({'k%d' % index: 1 for index in kept}),
+                                   '<=', len(kept) - 1))
+    return result
