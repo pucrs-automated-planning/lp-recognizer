@@ -495,7 +495,7 @@ class SegmentAttempt:
 
 
 def sequence_segment(task, state, counts, target, max_expansions=20000,
-                     variables=None):
+                     variables=None, deadline=None):
     """Order the operators of one segment so that ``state`` becomes ``target``.
 
     ``target`` is a complete state. The search is over (state, remaining
@@ -537,6 +537,8 @@ def sequence_segment(task, state, counts, target, max_expansions=20000,
     expanded = 0
     visited = []
     while queue and expanded < max_expansions:
+        if deadline is not None and expanded % 64 == 0 and time.time() > deadline:
+            break                   # the queue is not empty, so nothing is proven
         _, remaining, _, node = heapq.heappop(queue)
         current, budget = node
         expanded += 1
@@ -579,7 +581,7 @@ def sequence_segment(task, state, counts, target, max_expansions=20000,
 
 
 def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
-                    max_expansions=5000, limit=1):
+                    max_expansions=5000, limit=1, deadline=None):
     """The smallest sets of variables whose projection already fails.
 
     Tries the variables that the counted operators read or write, alone, then
@@ -598,10 +600,10 @@ def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
     for size in range(1, max_size + 1):
         for subset in itertools.combinations(relevant, size):
             tried += 1
-            if tried > max_subsets:
+            if tried > max_subsets or (deadline is not None and time.time() > deadline):
                 return found
             attempt = sequence_segment(task, state, counts, target, max_expansions,
-                                       variables=subset)
+                                       variables=subset, deadline=deadline)
             if attempt.plan is None and attempt.exhausted:
                 found.append(attempt)
         if found:
@@ -619,7 +621,7 @@ def explain_failure(task, state, counts, target, max_size=3, max_subsets=400,
 
 
 def repair_segment(task, state, counts, target, partial, max_expansions=20000,
-                   weight=3, penalty=2):
+                   weight=3, penalty=2, deadline=None):
     """Reach the end of a segment with any operators, preferring the counted ones.
 
     The search goes from ``state`` to the complete state ``target``; every
@@ -652,6 +654,8 @@ def repair_segment(task, state, counts, target, partial, max_expansions=20000,
         if best_cost[current] < cost:
             continue
         expanded += 1
+        if deadline is not None and expanded % 16 == 0 and time.time() > deadline:
+            break
         if fallback is None and satisfies(current):
             fallback = current
             if target is None:
@@ -687,7 +691,8 @@ def repair_segment(task, state, counts, target, partial, max_expansions=20000,
     return plan, fallback, expanded
 
 
-def repair_solution(task, observations, solution=None, max_expansions=20000):
+def repair_solution(task, observations, solution=None, max_expansions=20000,
+                    deadline=None):
     """A complying plan that follows a solution segment by segment.
 
     Each segment is searched on its own, towards the state the solution gives
@@ -708,7 +713,7 @@ def repair_solution(task, observations, solution=None, max_expansions=20000):
         counts = solution.counts[segment] if solution is not None else {}
         target = solution.states[segment] if solution is not None else None
         piece, state, expanded = repair_segment(task, state, counts, target, partial,
-                                                max_expansions)
+                                                max_expansions, deadline=deadline)
         total += expanded
         if piece is None:
             return None, total
@@ -862,6 +867,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
     """
     result = SegmentedResult()
     started = time.time()
+    deadline = started + time_limit
     incumbent = None                # (cost, plan, source)
     tried_fallback = False
     merged_size = 0
@@ -874,8 +880,10 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         if incumbent is None and repair and status != 'infeasible':
             # Nothing to return yet: chain the observations greedily.
             chain_started = time.time()
+            # The last resort may run a little past the limit.
             chained, expanded = repair_solution(task, observations, None,
-                                                4 * repair_expansions)
+                                                4 * repair_expansions,
+                                                deadline=deadline + 0.1 * time_limit)
             result.expanded += expanded
             result.fallback_time += time.time() - chain_started
             if chained is not None:
@@ -907,7 +915,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         try:
             program = build_program(task, observations, prevail_support=prevail_support,
                                     extra_rows=extra_rows, merges=merges,
-                                    deadline=started + time_limit)
+                                    deadline=deadline)
         except OutOfTime:
             return finish('time-limit')
         if extra_binaries:
@@ -956,7 +964,8 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                 begin = task.by_name[observations[segment - 1]].apply(
                     solution.states[segment - 1])
             attempt = sequence_segment(task, begin, solution.counts[segment],
-                                       solution.states[segment], max_expansions)
+                                       solution.states[segment], max_expansions,
+                                       deadline=deadline)
             result.expanded += attempt.expanded
             if attempt.plan is None:
                 if not attempt.exhausted:
@@ -977,7 +986,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         if repair and incumbent is None:
             fallback_started = time.time()
             repaired, expanded = repair_solution(task, observations, solution,
-                                                 repair_expansions)
+                                                 repair_expansions, deadline=deadline)
             result.expanded += expanded
             result.fallback_time += time.time() - fallback_started
             if repaired is not None:
@@ -997,7 +1006,8 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
             for name in observations:
                 summed[name] = summed.get(name, 0) + 1
             ladder = sequence_with_fallback(task, summed, observations,
-                                            max_expansions=fallback_expansions)
+                                            max_expansions=fallback_expansions,
+                                            deadline=deadline)
             result.expanded += ladder.expanded
             result.fallback_time += time.time() - fallback_started
             if ladder.plan is not None:
@@ -1008,13 +1018,15 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                     return finish('solved')
         if not refine:
             return finish('segment-failed')
+        if time.time() > deadline:
+            return finish('time-limit')
         added = 0
         for segment, attempt, begin in failures:
             end = solution.states[segment]
             attempts = []
             if explain:
                 attempts = explain_failure(task, begin, solution.counts[segment], end,
-                                           limit=explanations)
+                                           limit=explanations, deadline=deadline)
             if not attempts and attempt.exhausted:
                 # Name only the variables the failure can depend on.
                 relevant = {var for var, (a, b) in enumerate(zip(begin, end)) if a != b}
@@ -1023,7 +1035,8 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                         relevant.update(var for var, _ in preconditions(operator))
                         relevant.update(var for _, var, _, _ in operator.effects)
                 attempt = sequence_segment(task, begin, solution.counts[segment], end,
-                                           max_expansions, variables=tuple(sorted(relevant)))
+                                           max_expansions, variables=tuple(sorted(relevant)),
+                                           deadline=deadline)
                 if attempt.plan is None and attempt.exhausted:
                     attempts = [attempt]
             for number, attempt in enumerate(attempts):

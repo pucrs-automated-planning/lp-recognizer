@@ -27,6 +27,7 @@ produced the plan so that callers can tell an LP-derived plan from a fallback.
 import heapq
 import itertools
 import math
+import time
 from dataclasses import dataclass
 
 # Rungs of the relaxation ladder, in the order they are tried.
@@ -96,7 +97,7 @@ def budget_and_action_set(task, counts, rung):
 
 
 def sequence(task, counts, observations, rung, max_expansions=200000,
-             greedy_match=False):
+             greedy_match=False, deadline=None):
     """Best-first search for a valid plan explaining the observations in order.
 
     ``observations`` are SAS+ operator names; unmappable observations must be
@@ -126,6 +127,8 @@ def sequence(task, counts, observations, rung, max_expansions=200000,
             continue
         state, pointer, budget = node
         expanded += 1
+        if deadline is not None and expanded % 64 == 0 and time.time() > deadline:
+            break
         if pointer == num_observations and task.goal_reached(state):
             return SequencingResult(extract_path(parent, node), rung,
                                     expanded, generated)
@@ -185,5 +188,7 @@ def sequence_with_fallback(task, counts, observations,
         expanded += result.expanded
         generated += result.generated
         if result.plan is not None:
+            break
+        if kwargs.get('deadline') is not None and time.time() > kwargs['deadline']:
             break
     return SequencingResult(result.plan, result.rung, expanded, generated)
