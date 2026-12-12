@@ -449,6 +449,10 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
 - A greedy search on the compiled task does not help as a source of first plans.
   With five seconds of lazy greedy search with the FF heuristic (30% observed, seed 1), it finds a plan in ten of the twelve tasks where the segmented method finds none, and each of those plans costs far more than the bound, so none is proven.
   Where both find a plan, ours is cheaper in every unproven task.
+- More time helps little outside Gripper.
+  With 300 seconds instead of 60 (30% observed, seed 1, 117 tasks), the proven tasks go from 78 to 84 and the tasks with a plan from 105 to 110.
+  Four of the six are Gripper tasks, where the merged program needs the time; Blocks World stays at 8 of 15 and Depots at 1 of 12, with bounds that move by one unit at most in all but one task.
+  Thus, the bound in those two domains is a limit of the program and not of the time.
 
 > Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
 > International Joint Conference on Artificial Intelligence*, 2009.
