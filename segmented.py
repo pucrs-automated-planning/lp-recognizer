@@ -777,19 +777,20 @@ def repair_solution(task, observations, solution=None, max_expansions=20000,
     return plan, total
 
 
-def coupled_pairs(task, limit):
+def coupled_pairs(task, limit, most=None):
     """Pairs of variables where one is a prevail condition of a change in the other.
 
     The state equation ignores prevail conditions, so it does not see that a
     truck must be where the package is loaded. Merging such a pair restores
     that. Only pairs with at most ``limit`` joint values are returned, the
-    smallest first.
+    smallest first, and only the ``most`` pairs coupled by the most operators
+    when that is given.
     """
     domain = [len(names) for names in task.fact_names]
     changed = set()
     for operator in task.operators:
         changed.update(var for _, var, pre, post in operator.effects if pre != post)
-    pairs = set()
+    pairs = {}
     for operator in task.operators:
         for prevail_var, _ in operator.prevail:
             if prevail_var not in changed:
@@ -798,7 +799,11 @@ def coupled_pairs(task, limit):
                 if var != prevail_var and pre != post:
                     pair = tuple(sorted((prevail_var, var)))
                     if domain[pair[0]] * domain[pair[1]] <= limit:
-                        pairs.add(pair)
+                        pairs[pair] = pairs.get(pair, 0) + 1
+    if most is not None:
+        # The pairs that the most operators couple.
+        kept = sorted(pairs, key=lambda pair: (-pairs[pair], pair))[:most]
+        pairs = {pair: pairs[pair] for pair in kept}
     return sorted(pairs, key=lambda pair: (domain[pair[0]] * domain[pair[1]], pair))
 
 
@@ -1240,8 +1245,10 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
     # With static_merges, merged variables strengthen the selecting program as
     # they do the others, and the ones a search learns serve the later ones.
     merges = [tuple(m) for m in options.pop('merges', ())]
-    if options.get('static_merges'):
-        merges += [pair for pair in coupled_pairs(task, options['static_merges'])
+    static_merges = options.pop('static_merges', 0)
+    most_merges = options.pop('most_merges', None)
+    if static_merges:
+        merges += [pair for pair in coupled_pairs(task, static_merges, most_merges)
                    if pair not in merges]
     while selections < max_selections:
         remaining = time_limit - (time.time() - started)
@@ -1282,7 +1289,7 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
         result = recognise(task, [observations[index] for index in kept], workdir,
                            time_limit=max(1.0, remaining / 2.0), block=block,
                            prevail_support=prevail_support, merges=merges, **options)
-        if options.get('static_merges'):
+        if static_merges:
             merges += [tuple(m) for m in result.merges or () if tuple(m) not in merges]
         result.skipped = [index for index in everything if index not in set(kept)]
         if result.plan is not None:

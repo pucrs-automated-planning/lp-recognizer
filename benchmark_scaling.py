@@ -85,6 +85,7 @@ def run(directory, domain, name, tag, arguments):
                                               time_limit=arguments.time_limit,
                                               block=arguments.block,
                                               static_merges=arguments.static_merges,
+                                              most_merges=arguments.most_merges,
                                               prevail_support=False if arguments.no_prevail else 'both')
         entry = {'status': result.status, 'cost': result.cost,
                  'penalised_cost': result.penalised_cost,
@@ -118,6 +119,8 @@ def main(argv):
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--no-prevail', action='store_true',
                         help="leave the prevail-support constraints out")
+    parser.add_argument('--most-merges', type=int, default=None,
+                        help='keep only this many static merges, the most coupled first')
     parser.add_argument('--static-merges', type=int, default=0,
                         help='merge each pair of variables coupled by a prevail '
                              'condition with at most this many joint values')
