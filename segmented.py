@@ -1337,12 +1337,17 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     the better plan and the higher bound of the two are returned.
     """
     refine_share = options.pop('refine_share', 0)
+    refine_merges = options.pop('refine_merges', 0)
     if refine_share:
         # The search over selections first, for a plan and what it proves, and
         # the refinement of the program with skippable observations for the
         # rest of the time, whose bound holds for all selections.
         started = time.time()
         landmarks = options.get('landmarks', False)
+        if refine_share >= 1:
+            return refine_selection(task, observations, workdir, skip_penalty, time_limit,
+                                    prevail_support=False, landmarks=landmarks,
+                                    most_merges=refine_merges)
         first = recognise_tolerant(task, observations, workdir, skip_penalty,
                                    (1.0 - refine_share) * time_limit, max_selections,
                                    prevail_support, quick_share, **options)
@@ -1351,7 +1356,7 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
         second = refine_selection(task, observations, workdir, skip_penalty,
                                   max(2.0, time_limit - (time.time() - started)),
                                   prevail_support=False, landmarks=landmarks,
-                                  incumbent=first.penalised_cost)
+                                  incumbent=first.penalised_cost, most_merges=refine_merges)
         if second.status in ('solved', 'infeasible'):
             return second
         return combined(first, second)
@@ -1399,7 +1404,8 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
 
 def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.0,
                      prevail_support=True, max_expansions=20000, max_iterations=500,
-                     explanations=1, landmarks=False, incumbent=None):
+                     explanations=1, landmarks=False, incumbent=None,
+                     merge_limit=300, most_merges=0, ladder_expansions=20000):
     """Refine the program with skippable observations itself.
 
     Every observation ends a segment, kept or not, and a skipped one changes
@@ -1413,6 +1419,8 @@ def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.
     when its solve was.
     With ``incumbent``, the total of a plan already known, the search
     stops when its bound reaches that total.
+    Up to ``most_merges`` sets of variables that explain a failure, of at
+    most ``merge_limit`` joint values, are merged as in ``recognise``.
     """
     started = time.time()
     deadline = started + time_limit
@@ -1424,11 +1432,14 @@ def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.
             (task.by_name[name].index, 'k%d' % index)
             for index, name in enumerate(observations)])
     effects_of = [{var for _, var, _, _ in task.by_name[name].effects} for name in observations]
+    merges = []
+    domain = [len(names) for names in task.fact_names]
     while result.iterations < max_iterations:
         result.iterations += 1
         try:
             program = build_program(task, observations, max_skipped=len(observations),
                                     skip_penalty=skip_penalty, extra_rows=extra_rows,
+                                    merges=merges,
                                     prevail_support=prevail_support, deadline=deadline)
         except OutOfTime:
             break
@@ -1482,6 +1493,30 @@ def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.
             if proven:
                 result.lower_bound = result.penalised_cost
             break
+        # The counts of the solution, in any order that contains the kept
+        # observations, may still give a plan to keep.
+        summed = {}
+        for segment_counts in solution.counts:
+            for index, count in segment_counts.items():
+                name = task.operators[index].name
+                summed[name] = summed.get(name, 0) + count
+        chosen = [observations[index] for index in sorted(kept)]
+        for name in chosen:
+            summed[name] = summed.get(name, 0) + 1
+        ladder = sequence_with_fallback(task, summed, chosen, max_expansions=ladder_expansions,
+                                        deadline=deadline)
+        result.expanded += ladder.expanded
+        if ladder.plan is not None and contains_in_order(ladder.plan, chosen):
+            cost = sum(task.by_name[name].cost for name in ladder.plan)
+            total = cost + skip_penalty * (len(observations) - len(chosen))
+            if result.penalised_cost is None or total < result.penalised_cost:
+                result.plan, result.cost, result.penalised_cost = ladder.plan, cost, total
+                result.skipped = [index for index in everything if index not in kept]
+                result.source = 'ladder'
+        best = min(total for total in (incumbent, result.penalised_cost) if total is not None) \
+            if (incumbent is not None or result.penalised_cost is not None) else None
+        if best is not None and result.lower_bound is not None and result.lower_bound >= best:
+            break
         added = 0
         for segment, attempt, begin in failures:
             end = solution.states[segment]
@@ -1505,10 +1540,21 @@ def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.
                 extra_rows += rows
                 extra_binaries += binaries
                 added += 1
+                joint = 1
+                for var in failed.variables:
+                    joint *= domain[var]
+                if (1 < len(failed.variables) and joint <= merge_limit
+                        and len(merges) < most_merges
+                        and tuple(failed.variables) not in merges):
+                    merges.append(tuple(failed.variables))
+        result.merges = [list(m) for m in merges]
         result.cuts += added
         if not added:
             result.status = 'segment-unproven'
             break
+    if result.plan is not None and result.status != 'solved':
+        proven = result.lower_bound is not None and result.penalised_cost <= result.lower_bound
+        result.status = 'solved' if proven else 'incumbent'
     return result
 
 
