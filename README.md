@@ -442,7 +442,7 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
 - `--static-merges probe` decides per task: it solves the task without observations as one segment, with and without the three most coupled pairs, and merges only when the bound rises by at least 5%.
   A task that passes the probe gives the merged program half the time and the plain program the rest, and keeps the better plan and the higher bound.
   On the seed we did not use to design the probe (seed 1), the proven tasks go from 75 to 78 of 117 at 30% observed, with none lost, and from 83 to 84 at 50%, with two gained and one lost.
-  The gain is small and almost all in Gripper, the only domain where the probe fires.
+  The gain is small: three of the four net tasks are in Gripper, the only domain where the probe fires, and the fourth is a Rovers task that the probe does not touch, so it is run-to-run variation.
 
 > Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
 > International Joint Conference on Artificial Intelligence*, 2009.
