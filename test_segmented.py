@@ -5,8 +5,8 @@ import unittest
 
 from master_problem import find_cplex
 from sas_task import Operator, SASTask
-from segmented import (build_program, conditional_cut, explain_failure, recognise,
-                       sequence_segment, shorten)
+from segmented import (build_program, conditional_cut, contains_in_order, explain_failure,
+                       recognise, recognise_tolerant, sequence_segment, shorten)
 from test_plan_extraction import chain_task
 
 
@@ -126,6 +126,56 @@ class TestRecognise(unittest.TestCase):
             result = recognise(task, ["o1", "o0"], workdir)
         self.assertEqual(result.status, 'infeasible')
         self.assertIsNone(result.plan)
+
+
+@unittest.skipUnless(find_cplex(), "the CPLEX interactive optimizer is required")
+class TestBlocks(unittest.TestCase):
+
+    def test_coarse_segments_give_the_same_plan(self):
+        task = chain_task(6)
+        observations = ["o1", "o2", "o3", "o5"]
+        with tempfile.TemporaryDirectory() as workdir:
+            result = recognise(task, observations, workdir, block=2)
+        self.assertEqual(result.status, 'solved')
+        self.assertEqual(result.cost, 6)
+        self.assertTrue(contains_in_order(result.plan, observations))
+
+    def test_segment_is_split_when_its_observations_are_out_of_order(self):
+        # Counted without positions, o1 and o0 fit in one segment; only their
+        # order is impossible, which the split brings back into the program.
+        task = chain_task(3)
+        with tempfile.TemporaryDirectory() as workdir:
+            result = recognise(task, ["o1", "o0", "o2"], workdir, block=3)
+        self.assertEqual(result.status, 'infeasible')
+        self.assertGreater(result.splits, 0)
+
+
+@unittest.skipUnless(find_cplex(), "the CPLEX interactive optimizer is required")
+class TestTolerant(unittest.TestCase):
+
+    def check(self, **options):
+        # o0 cannot follow o1, so one of the two is left unexplained.
+        task = chain_task(4)
+        with tempfile.TemporaryDirectory() as workdir:
+            result = recognise_tolerant(task, ["o1", "o0", "o3"], workdir, skip_penalty=2,
+                                        **options)
+        self.assertEqual(result.status, 'solved')
+        self.assertEqual(result.plan, ["o0", "o1", "o2", "o3"])
+        self.assertEqual(len(result.skipped), 1)
+        self.assertEqual(result.penalised_cost, 6)
+        self.assertEqual(result.lower_bound, 6)
+
+    def test_an_observation_is_skipped_at_a_price(self):
+        self.check()
+
+    def test_with_coarse_segments(self):
+        self.check(block=2)
+
+    def test_with_merged_variables(self):
+        self.check(static_merges=10)
+
+    def test_with_coarse_segments_and_merged_variables(self):
+        self.check(block=2, static_merges=10, most_merges=2)
 
 
 if __name__ == '__main__':
