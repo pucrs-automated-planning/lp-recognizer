@@ -188,8 +188,6 @@ def build_program(task, observations, start=None, prevail_support=True,
     the observations, of each one in ``observations``; the variable of
     observation i is k_i.
     """
-    if max_skipped and merges:
-        raise Unsupported("merges with skippable observations")
     start = task.init if start is None else start
     if positions is None:
         positions = list(range(len(observations)))
@@ -341,6 +339,25 @@ def build_program(task, observations, start=None, prevail_support=True,
                         if all(var in fixed or a == b
                                for var, a, b in zip(merge, other, joint_value)):
                             begin.add(Expression({joint(number, segment - 1, other_key): 1}))
+                if (max_skipped and segment > 0
+                        and any(var in fixed for var in merge)):
+                    # The joint value after the observation if it is kept, and
+                    # the one before it if not.
+                    name = 'w%s_%d' % (tag, key)
+                    continuous.append(name)
+                    kept = 'k%d' % positions[segment - 1]
+                    previous = joint(number, segment - 1, key)
+                    rows.append(format_row('wa%s_%d' % (tag, key), Expression(
+                        {name: 1, previous: -1, kept: -1}), '<=', 0))
+                    rows.append(format_row('wb%s_%d' % (tag, key), Expression(
+                        {name: 1, previous: -1, kept: 1}), '>=', 0))
+                    upper = Expression({name: 1, kept: 1})
+                    upper.add(begin, -1)
+                    rows.append(format_row('wc%s_%d' % (tag, key), upper, '<=', 1))
+                    lower = Expression({name: 1, kept: -1})
+                    lower.add(begin, -1)
+                    rows.append(format_row('wd%s_%d' % (tag, key), lower, '>=', -1))
+                    begin = Expression({name: 1})
                 row = net[key]
                 row.add(Expression({joint(number, segment, key): -1}))
                 row.add(begin)
@@ -477,6 +494,9 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+            # A solution file that was being written is not complete.
+            if os.path.exists(sol_path):
+                os.remove(sol_path)
     elapsed = time.time() - started
     with open(log_path) as log:
         text = log.read()
@@ -1217,13 +1237,19 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
     positions = [index for index in everything if block <= 1 or index % block == block - 1]
     inner = [(sum(1 for position in positions if position < index), index, observations[index])
              for index in everything if index not in set(positions)]
+    # With static_merges, merged variables strengthen the selecting program as
+    # they do the others, and the ones a search learns serve the later ones.
+    merges = [tuple(m) for m in options.pop('merges', ())]
+    if options.get('static_merges'):
+        merges += [pair for pair in coupled_pairs(task, options['static_merges'])
+                   if pair not in merges]
     while selections < max_selections:
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
             break
         try:
             program = build_program(task, [observations[index] for index in positions],
-                                    positions=positions, inner=inner,
+                                    positions=positions, inner=inner, merges=merges,
                                     max_skipped=len(observations),
                                     skip_penalty=skip_penalty, extra_rows=excluded,
                                     prevail_support=prevail_support,
@@ -1255,7 +1281,9 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
         remaining = time_limit - (time.time() - started)
         result = recognise(task, [observations[index] for index in kept], workdir,
                            time_limit=max(1.0, remaining / 2.0), block=block,
-                           prevail_support=prevail_support, **options)
+                           prevail_support=prevail_support, merges=merges, **options)
+        if options.get('static_merges'):
+            merges += [tuple(m) for m in result.merges or () if tuple(m) not in merges]
         result.skipped = [index for index in everything if index not in set(kept)]
         if result.plan is not None:
             total = result.cost + skip_penalty * len(result.skipped)
