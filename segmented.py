@@ -840,6 +840,124 @@ def probed_merges(task, workdir, limit=100, most=3, gain=0.05, budget=3.0):
     return chosen
 
 
+def lmcut_landmarks(task, state=None):
+    """The disjunctive action landmarks that LM-cut finds from ``state``.
+
+    Each is a set of operator indices of which every plan from ``state`` uses
+    at least one: a cut of the justification graph of the delete relaxation
+    between the state and the goal. The cuts are found as LM-cut finds them,
+    lowering the costs of each cut before the next, which is what makes them
+    differ. An empty list when the goal is unreachable in the relaxation or
+    already holds.
+    """
+    state = task.init if state is None else state
+    goal = ('goal',)
+    operators = [[frozenset(preconditions(operator)),
+                  frozenset((var, post) for _, var, _, post in operator.effects),
+                  operator.cost, operator.index] for operator in task.operators]
+    operators.append([frozenset(task.goal), frozenset([goal]), 0, -1])
+    start = frozenset(enumerate(state))
+    by_precondition = {}
+    for number, (pre, _, _, _) in enumerate(operators):
+        for fact in pre:
+            by_precondition.setdefault(fact, []).append(number)
+    cuts = []
+    while True:
+        # h^max, remembering for each operator the precondition reached last.
+        value = {fact: 0 for fact in start}
+        missing = [len(pre) for pre, _, _, _ in operators]
+        supporter = [None] * len(operators)
+        queue = [(0, tick, fact) for tick, fact in enumerate(start)]
+        heapq.heapify(queue)
+        tick = len(queue)
+        closed = set()
+
+        def reach(number, cost):
+            nonlocal tick
+            for fact in operators[number][1]:
+                if value.get(fact, math.inf) > cost:
+                    value[fact] = cost
+                    tick += 1
+                    heapq.heappush(queue, (cost, tick, fact))
+
+        for number, (pre, _, cost, _) in enumerate(operators):
+            if not pre:
+                reach(number, cost)
+        while queue:
+            distance, _, fact = heapq.heappop(queue)
+            if fact in closed or distance > value[fact]:
+                continue
+            closed.add(fact)
+            for number in by_precondition.get(fact, ()):
+                missing[number] -= 1
+                if missing[number] == 0:
+                    supporter[number] = fact
+                    reach(number, distance + operators[number][2])
+        if value.get(goal, math.inf) in (0, math.inf):
+            return cuts
+        # The facts from which the goal is reached at no cost.
+        achievers = {}
+        for number, (pre, add, _, _) in enumerate(operators):
+            if missing[number] == 0:
+                for fact in add:
+                    achievers.setdefault(fact, []).append(number)
+        zone, stack = {goal}, [goal]
+        while stack:
+            for number in achievers.get(stack.pop(), ()):
+                fact = supporter[number]
+                if operators[number][2] == 0 and fact is not None and fact not in zone:
+                    zone.add(fact)
+                    stack.append(fact)
+        # The operators that enter that zone from what the state reaches.
+        by_supporter = {}
+        for number, fact in enumerate(supporter):
+            if fact is not None:
+                by_supporter.setdefault(fact, []).append(number)
+        reached = {fact for fact in start if fact not in zone}
+        stack = list(reached)
+        cut = set()
+
+        def fire(number):
+            if operators[number][1] & zone:
+                cut.add(number)
+                return
+            for fact in operators[number][1]:
+                if fact not in reached:
+                    reached.add(fact)
+                    stack.append(fact)
+
+        for number, (pre, _, _, _) in enumerate(operators):
+            if not pre:
+                fire(number)
+        while stack:
+            for number in by_supporter.get(stack.pop(), ()):
+                fire(number)
+        lowest = min(operators[number][2] for number in cut)
+        for number in cut:
+            operators[number][2] -= lowest
+        cuts.append(frozenset(operators[number][3] for number in cut))
+
+
+def landmark_rows(landmarks, num_segments, observed=()):
+    """One row for each landmark: its operators are used at least once.
+
+    ``observed`` gives (operator index, variable or None) for the observations
+    that are not among the counts of a segment: a landmark that one of them
+    satisfies needs nothing when the observation is certain (None), and counts
+    its variable otherwise.
+    """
+    rows = []
+    for number, landmark in enumerate(landmarks):
+        inside = [variable for index, variable in observed if index in landmark]
+        if None in inside:
+            continue
+        row = Expression({'y%d_%d' % (segment, index): 1
+                          for segment in range(num_segments) for index in landmark})
+        row.add(Expression({variable: 1 for variable in inside}))
+        rows.append(format_row('lm%d' % number, row, '>=', 1))
+    return rows
+
+
 def contains_in_order(plan, observations):
     remaining = iter(plan)
     return all(any(action == observation for action in remaining)
@@ -936,7 +1054,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
               merge_limit=300, merges=(), fallback=True,
               fallback_expansions=50000, explanations=1, merge_budget=40000,
               repair=True, repair_expansions=5000, static_merges=0,
-              root_algorithm=0, block=1):
+              root_algorithm=0, block=1, landmarks=()):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -1029,6 +1147,9 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                 index = task.by_name[name].index
                 inner_rows.append(format_row('in%d_%d' % (segment, index), Expression(
                     {'y%d_%d' % (segment, index): 1}), '>=', count))
+        # The landmarks of the task hold for the counts of all segments.
+        inner_rows += landmark_rows(landmarks, len(observations) + 1, [
+            (task.by_name[name].index, None) for name in observations])
         try:
             program = build_program(task, observations, prevail_support=prevail_support,
                                     extra_rows=extra_rows + inner_rows, merges=merges,
@@ -1308,6 +1429,10 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
     if static_merges:
         merges += [pair for pair in coupled_pairs(task, static_merges, most_merges)
                    if pair not in merges]
+    landmarks = lmcut_landmarks(task) if options.pop('landmarks', False) else []
+    options['landmarks'] = landmarks
+    landmark_text = landmark_rows(landmarks, len(positions) + 1, [
+        (task.by_name[observations[index]].index, 'k%d' % index) for index in positions])
     while selections < max_selections:
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
@@ -1316,7 +1441,8 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
             program = build_program(task, [observations[index] for index in positions],
                                     positions=positions, inner=inner, merges=merges,
                                     max_skipped=len(observations),
-                                    skip_penalty=skip_penalty, extra_rows=excluded,
+                                    skip_penalty=skip_penalty,
+                                    extra_rows=excluded + landmark_text,
                                     prevail_support=prevail_support,
                                     deadline=started + time_limit, cost_cuts=cost_cuts)
         except OutOfTime:

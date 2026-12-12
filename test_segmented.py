@@ -3,6 +3,8 @@
 import tempfile
 import unittest
 
+import segmented
+
 from master_problem import find_cplex
 from sas_task import Operator, SASTask
 from segmented import (build_program, conditional_cut, contains_in_order, explain_failure,
@@ -176,6 +178,15 @@ class TestTolerant(unittest.TestCase):
 
     def test_with_coarse_segments_and_merged_variables(self):
         self.check(block=2, static_merges=10, most_merges=2)
+
+    def test_with_landmarks(self):
+        self.check(landmarks=True)
+
+    def test_landmarks_of_a_chain_are_its_operators(self):
+        task = chain_task(4)
+        found = segmented.lmcut_landmarks(task)
+        self.assertEqual(sorted(sorted(landmark) for landmark in found),
+                         [[task.by_name["o%d" % n].index] for n in range(4)])
 
 
 if __name__ == '__main__':

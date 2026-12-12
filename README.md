@@ -443,6 +443,9 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   A task that passes the probe gives the merged program half the time and the plain program the rest, and keeps the better plan and the higher bound.
   On the seed we did not use to design the probe (seed 1), the proven tasks go from 75 to 78 of 117 at 30% observed, with none lost, and from 83 to 84 at 50%, with two gained and one lost.
   The gain is small: three of the four net tasks are in Gripper, the only domain where the probe fires, and the fourth is a Rovers task that the probe does not touch, so it is run-to-run variation.
+- `--landmarks` adds the disjunctive action landmarks that LM-cut finds from the initial state as constraints on the counts of all segments together; an observation that is kept counts towards a landmark it belongs to.
+  On Blocks World and Depots at 30% observed (seed 1, 27 tasks) it proves one more task (9 to 10) and raises the bound of eight others by one to four, which is not enough to prove them; the bound of one task is two lower, from a search that got less far in the time.
+  It is off by default.
 
 > Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
 > International Joint Conference on Artificial Intelligence*, 2009.

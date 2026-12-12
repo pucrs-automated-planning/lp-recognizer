@@ -85,6 +85,7 @@ def run(directory, domain, name, tag, arguments):
                                               time_limit=arguments.time_limit,
                                               block=arguments.block,
                                               static_merges=arguments.static_merges,
+                                              landmarks=arguments.landmarks,
                                               most_merges=arguments.most_merges,
                                               prevail_support=False if arguments.no_prevail else 'both')
         entry = {'status': result.status, 'cost': result.cost,
@@ -121,6 +122,8 @@ def main(argv):
                         help="leave the prevail-support constraints out")
     parser.add_argument('--most-merges', type=int, default=None,
                         help='keep only this many static merges, the most coupled first')
+    parser.add_argument('--landmarks', action='store_true',
+                        help='add the LM-cut landmarks of the task to the programs')
     parser.add_argument('--static-merges', type=lambda v: v if v == 'probe' else int(v), default=0,
                         help='merge each pair of variables coupled by a prevail '
                              'condition with at most this many joint values')
