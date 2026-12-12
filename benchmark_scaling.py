@@ -83,6 +83,7 @@ def run(directory, domain, name, tag, arguments):
         result = segmented.recognise_tolerant(task, names, workdir,
                                               skip_penalty=arguments.penalty,
                                               time_limit=arguments.time_limit,
+                                              block=arguments.block,
                                               prevail_support=False if arguments.no_prevail else 'both')
         entry = {'status': result.status, 'cost': result.cost,
                  'penalised_cost': result.penalised_cost,
@@ -116,6 +117,8 @@ def main(argv):
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--no-prevail', action='store_true',
                         help="leave the prevail-support constraints out")
+    parser.add_argument('--block', type=lambda v: v if v == 'auto' else int(v), default=1,
+                        help="observations per segment at first (segmented method)")
     parser.add_argument('--skip-compiled', action='store_true')
     parser.add_argument('--skip-segmented', action='store_true')
     parser.add_argument('--search', default='astar(lmcut())',

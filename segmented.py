@@ -37,6 +37,12 @@ from master_problem import find_cplex
 from plan_sequencer import sequence_with_fallback
 
 
+# recognise_tolerant with block='auto': programs with more operator-count
+# variables than AUTO_BLOCK_SIZE start with AUTO_BLOCK observations a segment.
+AUTO_BLOCK_SIZE = 150000
+AUTO_BLOCK = 8
+
+
 class OutOfTime(Exception):
     """The time limit was reached before the program was built."""
 
@@ -160,7 +166,7 @@ def merged_transitions(task, merge, domain):
 def build_program(task, observations, start=None, prevail_support=True,
                   count_bound=1000, relax_states=False, extra_rows=(),
                   merges=(), max_skipped=0, skip_penalty=0,
-                  deadline=None, cost_cuts=()):
+                  deadline=None, cost_cuts=(), positions=None, inner=()):
     """The segmented program for ``observations`` from state ``start``.
 
     ``prevail_support`` adds, for each operator and each of its preconditions,
@@ -175,10 +181,18 @@ def build_program(task, observations, start=None, prevail_support=True,
     unexplained (noise): a skipped observation requires nothing and changes
     nothing, so its two segments act as one. The cost of the explained
     observations is then part of the objective, and ``observation_cost`` is 0.
+
+    With skippable observations, ``inner`` lists further observations as
+    (segment, index, name): each is counted in its segment when it is kept,
+    without a position in it. ``positions`` then gives the index, among all
+    the observations, of each one in ``observations``; the variable of
+    observation i is k_i.
     """
     if max_skipped and merges:
         raise Unsupported("merges with skippable observations")
     start = task.init if start is None else start
+    if positions is None:
+        positions = list(range(len(observations)))
     always_p, sometimes_p, always_c, sometimes_c = effect_lists(task)
     domain = [len(names) for names in task.fact_names]
     num_segments = len(observations) + 1
@@ -208,7 +222,7 @@ def build_program(task, observations, start=None, prevail_support=True,
         if name not in soft_begin:
             soft_begin.add(name)
             binaries.append(name)
-            kept = 'k%d' % (segment - 1)
+            kept = 'k%d' % positions[segment - 1]
             previous = 's%d_%d_%d' % (segment - 1, var, value)
             tag = '%d_%d_%d' % (segment, var, value)
             rows.append(format_row('ba' + tag, Expression(
@@ -274,7 +288,7 @@ def build_program(task, observations, start=None, prevail_support=True,
             for var, value in preconditions(task.by_name[observations[segment]]):
                 if max_skipped:
                     required = end_atom(segment, var, value)
-                    required.add(Expression({'k%d' % segment: -1}))
+                    required.add(Expression({'k%d' % positions[segment]: -1}))
                     rows.append(format_row('o%d_%d' % (segment, var), required, '>=', 0))
                 else:
                     rows.append(format_row('o%d_%d' % (segment, var),
@@ -354,27 +368,37 @@ def build_program(task, observations, start=None, prevail_support=True,
 
     if max_skipped:
         kept = Expression()
-        for number, name in enumerate(observations):
+        everyone = list(positions) + [index for _, index, _ in inner]
+        for number in everyone:
             binaries.append('k%d' % number)
             kept.add(Expression({'k%d' % number: 1}))
+        for number, name in zip(positions, observations):
             if task.by_name[name].cost:
                 objective.add(Expression({'k%d' % number: task.by_name[name].cost}))
-        rows.append(format_row('kept', kept, '>=', len(observations) - max_skipped))
+        # An inner observation that is kept is one of the operators of its
+        # segment, where its cost is counted.
+        required = {}
+        for segment, number, name in inner:
+            required.setdefault((segment, task.by_name[name].index), []).append(number)
+        for (segment, index), numbers in required.items():
+            row = Expression({y(segment, index): 1})
+            row.add(Expression({'k%d' % number: -1 for number in numbers}))
+            rows.append(format_row('in%d_%d' % (segment, index), row, '>=', 0))
+        rows.append(format_row('kept', kept, '>=', len(everyone) - max_skipped))
         observation_cost = 0
         if skip_penalty:
             # Each skipped observation costs skip_penalty: a constant for all
             # of them, taken back for the ones that are kept.
-            for number in range(len(observations)):
+            for number in everyone:
                 objective.add(Expression({'k%d' % number: -skip_penalty}))
-            observation_cost = skip_penalty * len(observations)
+            observation_cost = skip_penalty * len(everyone)
         # (kept, cost): a plan that contains the observations of ``kept``, and
         # possibly others, costs at least ``cost``. The cost of the plan is the
         # objective with the penalties taken out.
         for number, (indices, cost) in enumerate(cost_cuts):
             row = Expression()
             row.add(objective)
-            row.add(Expression({'k%d' % index: skip_penalty
-                                for index in range(len(observations))}))
+            row.add(Expression({'k%d' % index: skip_penalty for index in everyone}))
             row.add(Expression({'k%d' % index: -cost for index in indices}))
             rows.append(format_row('cc%d' % number, row, '>=',
                                    cost - cost * len(indices)))
@@ -814,6 +838,7 @@ class SegmentedResult:
     skipped: list = field(default_factory=list)   # indices of unexplained observations
     selections: int = 0             # sets of observations tried by recognise_tolerant
     penalised_cost: int = None      # plan cost plus the penalties of the skipped ones
+    splits: int = 0                 # segments split because of the order of their observations
 
 
 def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars):
@@ -853,7 +878,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
               merge_limit=300, merges=(), fallback=True,
               fallback_expansions=50000, explanations=1, merge_budget=40000,
               repair=True, repair_expansions=5000, static_merges=0,
-              root_algorithm=0):
+              root_algorithm=0, block=1):
     """Solve the segmented program and sequence its segments, refining on failure.
 
     Each segment of a solution is sequenced on its own, from the state the
@@ -873,10 +898,25 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
     cheaper solutions, and proving that there is none certifies the incumbent.
     The status is 'solved' for a plan proven optimal and 'incumbent' for a
     plan returned without that proof.
+
+    With ``block`` above one, only every ``block``-th observation ends a
+    segment at first. The others are counted in their segment without a
+    position in it, which is a relaxation with a much smaller program. A
+    segment whose sequence does not have its observations in order is split
+    in two, so the program is refined only where the order matters.
     """
     result = SegmentedResult()
     started = time.time()
     deadline = started + time_limit
+    every_observation = list(observations)
+    # Indices of the observations that end a segment; the rest are inner.
+    boundaries = [index for index in range(len(every_observation))
+                  if block <= 1 or index % block == block - 1]
+
+    def inner_of(segment):
+        first = boundaries[segment - 1] + 1 if segment else 0
+        last = boundaries[segment] if segment < len(boundaries) else len(every_observation)
+        return every_observation[first:last]
     incumbent = None                # (cost, plan, source)
     tried_fallback = False
     merged_size = 0
@@ -890,7 +930,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
             # Nothing to return yet: chain the observations greedily.
             chain_started = time.time()
             # The last resort may run a little past the limit.
-            chained, expanded = repair_solution(task, observations, None,
+            chained, expanded = repair_solution(task, every_observation, None,
                                                 4 * repair_expansions,
                                                 deadline=deadline + 0.1 * time_limit)
             result.expanded += expanded
@@ -901,7 +941,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         if incumbent is not None:
             result.cost, result.plan, result.source = incumbent
             if result.lower_bound is None or result.cost > result.lower_bound:
-                result.plan = shorten(task, result.plan, observations)
+                result.plan = shorten(task, result.plan, every_observation)
                 result.cost = sum(task.by_name[name].cost for name in result.plan)
             proven = result.lower_bound is not None and result.cost <= result.lower_bound
             result.status = 'solved' if proven else 'incumbent'
@@ -915,15 +955,25 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         merges += [pair for pair in coupled_pairs(task, static_merges)
                    if pair not in merges]
     domain = [len(names) for names in task.fact_names]
-    observed_vars = [set()] + [
-        {var for _, var, _, _ in task.by_name[name].effects} for name in observations]
-    observed_cost = sum(task.by_name[name].cost for name in observations)
     while True:
         result.iterations += 1
         build_started = time.time()
+        observations = [every_observation[index] for index in boundaries]
+        observed_vars = [set()] + [
+            {var for _, var, _, _ in task.by_name[name].effects} for name in observations]
+        observed_cost = sum(task.by_name[name].cost for name in observations)
+        inner_rows = []
+        for segment in range(len(observations) + 1):
+            needed = {}
+            for name in inner_of(segment):
+                needed[name] = needed.get(name, 0) + 1
+            for name, count in needed.items():
+                index = task.by_name[name].index
+                inner_rows.append(format_row('in%d_%d' % (segment, index), Expression(
+                    {'y%d_%d' % (segment, index): 1}), '>=', count))
         try:
             program = build_program(task, observations, prevail_support=prevail_support,
-                                    extra_rows=extra_rows, merges=merges,
+                                    extra_rows=extra_rows + inner_rows, merges=merges,
                                     deadline=deadline)
         except OutOfTime:
             return finish('time-limit')
@@ -966,6 +1016,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         plan = []
         failures = []
         unproven = False
+        disordered = []
         for segment in range(program.num_segments):
             if segment == 0:
                 begin = task.init
@@ -981,9 +1032,25 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                     unproven = True
                 failures.append((segment, attempt, begin))
                 continue
+            if not contains_in_order(attempt.plan, inner_of(segment)):
+                disordered.append(segment)
             plan += attempt.plan
             if segment < len(observations):
                 plan.append(observations[segment])
+        if disordered:
+            # Give the middle observation of each such segment a position. The
+            # learned constraints name segments, so they do not carry over.
+            current = list(boundaries)
+            for segment in disordered:
+                first = current[segment - 1] + 1 if segment else 0
+                last = (current[segment] if segment < len(current)
+                        else len(every_observation))
+                boundaries.append((first + last) // 2)
+            boundaries.sort()
+            extra_rows, extra_binaries = [], []
+            result.splits += len(disordered)
+            result.sequencing_time += time.time() - sequencing_started
+            continue
         if not failures:
             result.sequencing_time += time.time() - sequencing_started
             cost = sum(task.by_name[name].cost for name in plan)
@@ -998,7 +1065,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                                                  repair_expansions, deadline=deadline)
             result.expanded += expanded
             result.fallback_time += time.time() - fallback_started
-            if repaired is not None:
+            if repaired is not None and contains_in_order(repaired, every_observation):
                 cost = sum(task.by_name[name].cost for name in repaired)
                 if incumbent is None or cost < incumbent[0]:
                     incumbent = (cost, repaired, 'repair')
@@ -1014,7 +1081,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
                     summed[name] = summed.get(name, 0) + count
             for name in observations:
                 summed[name] = summed.get(name, 0) + 1
-            ladder = sequence_with_fallback(task, summed, observations,
+            ladder = sequence_with_fallback(task, summed, every_observation,
                                             max_expansions=fallback_expansions,
                                             deadline=deadline)
             result.expanded += ladder.expanded
@@ -1087,6 +1154,11 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     the time first, and the full program the rest when that proves nothing;
     the better plan and the higher bound of the two are returned.
     """
+    if options.get('block') == 'auto':
+        # One segment for each observation while that program is small enough
+        # to build and solve, and coarse segments, refined as needed, beyond.
+        size = len(task.operators) * (len(observations) + 1)
+        options['block'] = 1 if size <= AUTO_BLOCK_SIZE else AUTO_BLOCK
     if prevail_support != 'both':
         return tolerant_search(task, observations, workdir, skip_penalty, time_limit,
                                max_selections, prevail_support, **options)
@@ -1114,7 +1186,7 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
 
 
 def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0,
-                    max_selections=20, prevail_support=True, **options):
+                    max_selections=20, prevail_support=True, block=1, **options):
     """One search for the cheapest plan with skippable observations.
 
     One solve of the segmented program with skippable observations selects the
@@ -1140,12 +1212,19 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
     status = 'time-limit'
     selections = 0
     everything = list(range(len(observations)))
+    # With block above one only every block-th observation ends a segment of
+    # the selecting program; see recognise.
+    positions = [index for index in everything if block <= 1 or index % block == block - 1]
+    inner = [(sum(1 for position in positions if position < index), index, observations[index])
+             for index in everything if index not in set(positions)]
     while selections < max_selections:
         remaining = time_limit - (time.time() - started)
         if remaining <= 1.0:
             break
         try:
-            program = build_program(task, observations, max_skipped=len(observations),
+            program = build_program(task, [observations[index] for index in positions],
+                                    positions=positions, inner=inner,
+                                    max_skipped=len(observations),
                                     skip_penalty=skip_penalty, extra_rows=excluded,
                                     prevail_support=prevail_support,
                                     deadline=started + time_limit, cost_cuts=cost_cuts)
@@ -1175,7 +1254,7 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
             kept = choice.kept
         remaining = time_limit - (time.time() - started)
         result = recognise(task, [observations[index] for index in kept], workdir,
-                           time_limit=max(1.0, remaining / 2.0),
+                           time_limit=max(1.0, remaining / 2.0), block=block,
                            prevail_support=prevail_support, **options)
         result.skipped = [index for index in everything if index not in set(kept)]
         if result.plan is not None:
