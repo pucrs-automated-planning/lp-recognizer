@@ -124,7 +124,8 @@ def main(argv):
                         help="leave the prevail-support constraints out")
     parser.add_argument('--most-merges', type=int, default=None,
                         help='keep only this many static merges, the most coupled first')
-    parser.add_argument('--refine-share', type=float, default=0.0,
+    parser.add_argument('--refine-share', default=0.0,
+                        type=lambda v: v if v == 'auto' else float(v),
                         help='fraction of the time for refining the program with skippable observations')
     parser.add_argument('--refine-merges', type=int, default=0,
                         help='most sets of variables that the refinement may merge')

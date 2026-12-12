@@ -1338,6 +1338,12 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     """
     refine_share = options.pop('refine_share', 0)
     refine_merges = options.pop('refine_merges', 0)
+    if refine_share == 'auto':
+        # Without prevail conditions the prevail-support constraints say
+        # nothing, and the refinement of the selecting program has all that
+        # the search over selections has: it then runs alone.
+        refine_share = 0 if any(operator.prevail for operator in task.operators) else 1
+        refine_merges = refine_merges or 4
     if refine_share:
         # The search over selections first, for a plan and what it proves, and
         # the refinement of the program with skippable observations for the
