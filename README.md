@@ -406,6 +406,42 @@ measured at that setting. Individual instances can shift a long way -- on
 `h_c = 19` and sequences at rung 0 as a certified optimal explanation -- so it is worth trying
 per domain rather than assuming.
 
+#### Noisy observations and larger tasks
+
+A noisy observation need not be part of the plan.
+`segmented.recognise_tolerant` lets the program leave an observation unexplained at a price: observation `i` gets a binary `k_i`, a skipped observation requires nothing and changes nothing, and each skip adds `skip_penalty` to the objective.
+The method then minimises the cost of the plan plus the penalties, and reports the skipped observations, the total, and a lower bound on the total.
+The baseline for this task is the compilation of the observations into the planning task of Ramírez and Geffner, with one extra operator per observation that skips it at the same price (`baseline_compiled.py`), solved by A* in Fast Downward.
+
+`benchmark_scaling.py` measures where each method stops scaling.
+The tasks are not from the recognition data sets: for each planning task of a benchmark directory (we used eight domains of the Pyperplan benchmarks, up to 15 tasks each), greedy best-first search with the FF heuristic produces the executed plan, a fraction of its actions becomes the observations, and 20% as many random other operators are injected as noise.
+`run_overnight.sh` runs this benchmark and the three data-set experiments with several workers and a memory watchdog; it produced the numbers below on an Apple M1 Max with CPLEX 12.9.
+
+Tasks proven optimal out of 234 (two seeds, 60 s per task, penalty 2), for the segmented method and for A* on the compilation with LM-cut and with the operator-counting heuristic (state equation and LM-cut constraints):
+
+| observed | segmented | A* LM-cut | A* operator counting |
+| --- | --- | --- | --- |
+| 30% | 152 | 140 | 142 |
+| 50% | 174 | 154 | 161 |
+| 100% | 214 | 211 | 233 |
+
+No two methods disagree on an optimal cost in any of these runs.
+
+Two options of `benchmark_scaling.py` change the program on large tasks, and both are off by default.
+
+- `--block N` ends a segment only at every `N`-th observation.
+  The other observations are required in their segment by count, without a position, which is a relaxation with a valid bound and a smaller program.
+  A segment whose sequence does not contain its observations in order is split at its middle observation.
+  `--block auto` uses one segment per observation while operators times segments is at most 150,000, and blocks of 8 beyond that.
+  At 100% observed this raised the proven tasks from 107 to 115 of 117 on a seed that was not used to choose the threshold (operator counting: 116), and it changed nothing at 30% and 50%, where few programs are that large.
+- `--static-merges L` merges each pair of variables coupled by a prevail condition that has at most `L` joint values, and `--most-merges M` keeps only the `M` pairs coupled by the most operators.
+  This is a negative result so far: at 30% observed, 78 of 117 tasks are proven without merges, 58 with all pairs up to 100 joint values, and 72 with the three most coupled pairs.
+  Gripper gains (6 to 10 proven with three pairs), since the merged robot and gripper variables give the bound the trips the state equation misses, and Miconic, Satellite and Blocks World lose more than that to the larger program.
+
+> Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
+> International Joint Conference on Artificial Intelligence*, 2009.
+> <https://www.ijcai.org/Proceedings/09/Papers/296.pdf>
+
 ### Running paper experiments locally
 
 The full experiments from both the AAAI 2021 and JAIR papers require the dataset to be cloned as a sibling of this repository first:

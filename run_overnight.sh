@@ -19,7 +19,7 @@ stamp() { echo "$(date '+%F %T') $*" | tee -a $L/overnight.log; }
 SOLVER_MB=${SOLVER_MB:-3000}
 TOTAL_MB=${TOTAL_MB:-18000}
 watchdog() {
-  local group peak=0
+  local group
   group=$(ps -o pgid= -p $$ | tr -d ' ')
   while sleep 5; do
     ps -axo pid=,pgid=,rss=,comm= | awk -v g=$group -v s=$SOLVER_MB -v t=$TOTAL_MB '
@@ -29,7 +29,7 @@ watchdog() {
       END { if (total > t && who) print "kill", who, int(big), name, "(total " int(total) " MB)"
             print "total", int(total) }' | while read what a b c d; do
       if [ "$what" = kill ]; then kill -9 $a 2>/dev/null; stamp "MEMORY: killed $c pid $a at $b MB $d"
-      elif [ "$a" -gt "$peak" ]; then peak=$a; echo $peak > $L/overnight.peak-mb; fi
+      elif [ "$a" -gt "$(cat $L/overnight.peak-mb 2>/dev/null || echo 0)" ]; then echo $a > $L/overnight.peak-mb; fi
     done
   done
 }
