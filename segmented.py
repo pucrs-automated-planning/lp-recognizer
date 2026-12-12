@@ -807,6 +807,39 @@ def coupled_pairs(task, limit, most=None):
     return sorted(pairs, key=lambda pair: (domain[pair[0]] * domain[pair[1]], pair))
 
 
+def probed_merges(task, workdir, limit=100, most=3, gain=0.05, budget=3.0):
+    """The most coupled pairs, when merging them raises the bound of the task.
+
+    The program for the task without observations has one segment and is
+    solved quickly, so it shows what the merges are worth before they are paid
+    for in every segment. The ``most`` pairs coupled by the most operators are
+    returned when together they raise that bound by at least the fraction
+    ``gain``; an empty list otherwise, or when ``budget`` seconds do not
+    suffice to tell. Pairs are tried together because one alone often changes
+    nothing: with two grippers, the trips of the robot show only when both are
+    merged with its position.
+    """
+    started = time.time()
+    chosen = coupled_pairs(task, limit, most)
+    if not chosen:
+        return []
+
+    def bound(merges):
+        remaining = budget - (time.time() - started)
+        if remaining <= 0.2:
+            return None
+        solution = solve_program(build_program(task, [], merges=merges), task, workdir,
+                                 name='probe', time_limit=remaining,
+                                 deadline=time.time() + remaining + 1.0)
+        return solution.bound if solution.status == 'optimal' else None
+
+    base = bound([])
+    merged = None if base is None else bound(chosen)
+    if merged is None or merged < (1.0 + gain) * base:
+        return []
+    return chosen
+
+
 def contains_in_order(plan, observations):
     remaining = iter(plan)
     return all(any(action == observation for action in remaining)
@@ -1184,6 +1217,26 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
         # to build and solve, and coarse segments, refined as needed, beyond.
         size = len(task.operators) * (len(observations) + 1)
         options['block'] = 1 if size <= AUTO_BLOCK_SIZE else AUTO_BLOCK
+    if options.get('static_merges') == 'probe':
+        # Merge only when it raises the bound of the plain task. The merged
+        # program proves more and is the one that returns nothing when it is
+        # too large, so it gets half of the time and the plain one the rest.
+        started = time.time()
+        options['static_merges'] = 0
+        chosen = probed_merges(task, workdir, most=options.pop('most_merges', None) or 3,
+                               budget=0.05 * time_limit)
+        if chosen:
+            merged = recognise_tolerant(task, observations, workdir, skip_penalty,
+                                        0.5 * time_limit, max_selections, prevail_support,
+                                        quick_share, merges=chosen, **options)
+            if merged.status in ('solved', 'infeasible'):
+                return merged
+            plain = recognise_tolerant(task, observations, workdir, skip_penalty,
+                                       max(2.0, time_limit - (time.time() - started)),
+                                       max_selections, prevail_support, quick_share, **options)
+            if plain.status in ('solved', 'infeasible'):
+                return plain
+            return combined(plain, merged)
     if prevail_support != 'both':
         return tolerant_search(task, observations, workdir, skip_penalty, time_limit,
                                max_selections, prevail_support, **options)
@@ -1198,12 +1251,17 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
                            max_selections, True, **options)
     if full.status in ('solved', 'infeasible'):
         return full
-    best, other = ((quick, full) if full.penalised_cost is None or (
-        quick.penalised_cost is not None and quick.penalised_cost < full.penalised_cost)
-        else (full, quick))
-    bounds = [bound for bound in (quick.lower_bound, full.lower_bound) if bound is not None]
+    return combined(quick, full)
+
+
+def combined(first, second):
+    """The better plan and the higher bound of two unfinished searches."""
+    best = (first if second.penalised_cost is None or (
+        first.penalised_cost is not None and first.penalised_cost < second.penalised_cost)
+        else second)
+    bounds = [bound for bound in (first.lower_bound, second.lower_bound) if bound is not None]
     best.lower_bound = max(bounds) if bounds else None
-    best.selections = quick.selections + full.selections
+    best.selections = first.selections + second.selections
     if (best.penalised_cost is not None and best.lower_bound is not None
             and best.penalised_cost <= best.lower_bound):
         best.status = 'solved'

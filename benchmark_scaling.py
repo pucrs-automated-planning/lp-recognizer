@@ -121,7 +121,7 @@ def main(argv):
                         help="leave the prevail-support constraints out")
     parser.add_argument('--most-merges', type=int, default=None,
                         help='keep only this many static merges, the most coupled first')
-    parser.add_argument('--static-merges', type=int, default=0,
+    parser.add_argument('--static-merges', type=lambda v: v if v == 'probe' else int(v), default=0,
                         help='merge each pair of variables coupled by a prevail '
                              'condition with at most this many joint values')
     parser.add_argument('--block', type=lambda v: v if v == 'auto' else int(v), default=1,

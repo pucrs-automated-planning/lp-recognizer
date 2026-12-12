@@ -439,6 +439,10 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
 - `--static-merges L` merges each pair of variables coupled by a prevail condition that has at most `L` joint values, and `--most-merges M` keeps only the `M` pairs coupled by the most operators.
   This is a negative result so far: at 30% observed, 78 of 117 tasks are proven without merges, 58 with all pairs up to 100 joint values, and 72 with the three most coupled pairs.
   Gripper gains (6 to 10 proven with three pairs), since the merged robot and gripper variables give the bound the trips the state equation misses, and Miconic, Satellite and Blocks World lose more than that to the larger program.
+- `--static-merges probe` decides per task: it solves the task without observations as one segment, with and without the three most coupled pairs, and merges only when the bound rises by at least 5%.
+  A task that passes the probe gives the merged program half the time and the plain program the rest, and keeps the better plan and the higher bound.
+  On the seed we did not use to design the probe (seed 1), the proven tasks go from 75 to 78 of 117 at 30% observed, with none lost, and from 83 to 84 at 50%, with two gained and one lost.
+  The gain is small and almost all in Gripper, the only domain where the probe fires.
 
 > Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
 > International Joint Conference on Artificial Intelligence*, 2009.
