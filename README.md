@@ -433,7 +433,9 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   The other observations are required in their segment by count, without a position, which is a relaxation with a valid bound and a smaller program.
   A segment whose sequence does not contain its observations in order is split at its middle observation.
   `--block auto` uses one segment per observation while operators times segments is at most 150,000, and blocks of 8 beyond that.
-  At 100% observed this raised the proven tasks from 107 to 115 of 117 on a seed that was not used to choose the threshold (operator counting: 116), and it changed nothing at 30% and 50%, where few programs are that large.
+  At 100% observed this raised the proven tasks from 107 to 115 of 117 on a seed that was not used to choose the threshold (operator counting: 116), and from 214 to 230 of 234 over both seeds (operator counting: 233), with no task lost.
+  The remaining four are Depots tasks.
+  It changed nothing at 30% and 50%, where few programs are that large.
 - `--static-merges L` merges each pair of variables coupled by a prevail condition that has at most `L` joint values, and `--most-merges M` keeps only the `M` pairs coupled by the most operators.
   This is a negative result so far: at 30% observed, 78 of 117 tasks are proven without merges, 58 with all pairs up to 100 joint values, and 72 with the three most coupled pairs.
   Gripper gains (6 to 10 proven with three pairs), since the merged robot and gripper variables give the bound the trips the state equation misses, and Miconic, Satellite and Blocks World lose more than that to the larger program.
