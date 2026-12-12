@@ -1338,6 +1338,7 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     """
     refine_share = options.pop('refine_share', 0)
     refine_merges = options.pop('refine_merges', 0)
+    refine_prevail = options.pop('refine_prevail', False)
     if refine_share == 'auto':
         # Without prevail conditions the prevail-support constraints say
         # nothing, and the refinement of the selecting program has all that
@@ -1369,7 +1370,7 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
         landmarks = options.get('landmarks', False)
         if refine_share >= 1:
             return refine_selection(task, observations, workdir, skip_penalty, time_limit,
-                                    prevail_support=False, landmarks=landmarks,
+                                    prevail_support=refine_prevail, landmarks=landmarks,
                                     most_merges=refine_merges)
         first = recognise_tolerant(task, observations, workdir, skip_penalty,
                                    (1.0 - refine_share) * time_limit, max_selections,

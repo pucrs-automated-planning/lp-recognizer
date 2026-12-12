@@ -88,6 +88,7 @@ def run(directory, domain, name, tag, arguments):
                                               landmarks=arguments.landmarks,
                                               refine_share=arguments.refine_share,
                                               refine_merges=arguments.refine_merges,
+                                              refine_prevail=arguments.refine_prevail,
                                               most_merges=arguments.most_merges,
                                               prevail_support=False if arguments.no_prevail else 'both')
         entry = {'status': result.status, 'cost': result.cost,
@@ -129,6 +130,8 @@ def main(argv):
                         help='fraction of the time for refining the program with skippable observations')
     parser.add_argument('--refine-merges', type=int, default=0,
                         help='most sets of variables that the refinement may merge')
+    parser.add_argument('--refine-prevail', action='store_true',
+                        help='prevail-support constraints in the refinement run alone')
     parser.add_argument('--landmarks', action='store_true',
                         help='add the LM-cut landmarks of the task to the programs')
     parser.add_argument('--static-merges', type=lambda v: v if v == 'probe' else int(v), default=0,
