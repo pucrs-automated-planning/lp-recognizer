@@ -415,8 +415,12 @@ class Solution:
 
 
 def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
-                  cplex=None, name='segmented', cutoff=None, root_algorithm=0):
+                  cplex=None, name='segmented', cutoff=None, root_algorithm=0,
+                  deadline=None):
     """Solve with the CPLEX interactive optimizer and read the solution back.
+
+    The solver does not count reading and presolving a large program against
+    ``time_limit``, so it is stopped at ``deadline`` when it is still running.
 
     With ``cutoff`` only solutions of at most that objective value are wanted;
     the status is 'infeasible' when there is none.
@@ -442,8 +446,13 @@ def solve_program(program, task, workdir, time_limit=60.0, gap=0.0, threads=1,
     commands += ['optimize', 'write %s.sol' % name, 'quit']
     started = time.time()
     with open(log_path, 'w') as log:
-        subprocess.call([cplex, '-c'] + commands, cwd=workdir, stdout=log,
-                        stderr=subprocess.STDOUT)
+        process = subprocess.Popen([cplex, '-c'] + commands, cwd=workdir, stdout=log,
+                                   stderr=subprocess.STDOUT)
+        try:
+            process.wait(None if deadline is None else max(1.0, deadline - started))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
     elapsed = time.time() - started
     with open(log_path) as log:
         text = log.read()
@@ -934,7 +943,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
         limit = solve_limit if incumbent is not None else max(solve_limit,
                                                               0.6 * time_limit)
         solution = solve_program(program, task, workdir, gap=gap, threads=threads,
-                                 root_algorithm=root_algorithm,
+                                 root_algorithm=root_algorithm, deadline=deadline,
                                  time_limit=min(limit, remaining), cutoff=cutoff)
         result.solves += 1
         result.solve_time += solution.time
@@ -1143,6 +1152,7 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
         except OutOfTime:
             break
         choice = solve_program(program, task, workdir, name='selection',
+                               deadline=started + time_limit,
                                time_limit=max(1.0, min(remaining / 3.0, time_limit / 4.0)))
         selections += 1
         if choice.status == 'infeasible':
