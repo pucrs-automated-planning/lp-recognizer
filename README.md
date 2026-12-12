@@ -445,7 +445,9 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   The gain is small: three of the four net tasks are in Gripper, the only domain where the probe fires, and the fourth is a Rovers task that the probe does not touch, so it is run-to-run variation.
 - `--landmarks` adds the disjunctive action landmarks that LM-cut finds from the initial state as constraints on the counts of all segments together; an observation that is kept counts towards a landmark it belongs to.
   On Blocks World and Depots at 30% observed (seed 1, 27 tasks) it proves one more task (9 to 10) and raises the bound of eight others by one to four, which is not enough to prove them; the bound of one task is two lower, from a search that got less far in the time.
-  It is off by default.
+  On the other six domains (90 tasks, same setting) the proven tasks stay at 69: two more in Satellite, where the bound rises by up to five, and one fewer in each of Miconic and Rovers.
+  The bound is higher in 13 of the tasks that are not proven in both runs and lower in one, and four tasks lose the plan they had, since the larger program leaves less time for the plan search.
+  It is off by default for that reason.
 - A greedy search on the compiled task does not help as a source of first plans.
   With five seconds of lazy greedy search with the FF heuristic (30% observed, seed 1), it finds a plan in ten of the twelve tasks where the segmented method finds none, and each of those plans costs far more than the bound, so none is proven.
   Where both find a plan, ours is cheaper in every unproven task.
