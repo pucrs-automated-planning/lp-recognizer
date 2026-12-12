@@ -464,10 +464,10 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   No bound is above a known optimal cost and no plan below one.
   It runs without the prevail-support constraints, and is weaker than the search over selections in the domains that need them.
   On the other six domains at 30% observed it proves 43 of 90 tasks against 69.
-- `--refine-share auto` uses the refinement alone, with four merges, for a task whose operators have no prevail conditions, where the prevail-support constraints say nothing, and the search over selections otherwise.
+- `--refine-share auto` changes the method for a task whose operators have no prevail conditions, where the prevail-support constraints say nothing: the search over selections gets the first 15% of the time, for the plan it finds, and the refinement, with four merges, the rest; every other task is solved as before.
   Of the eight domains only Blocks World has such tasks.
-  With the seed not used to develop the refinement (seed 0), the proven Blocks World tasks go from 12 to 13 of 15 at 30% observed and stay at 14 at 50% and at 15 at 100%, with none lost; with seed 1 they go from 8 to 10 at 30% and from 10 to 13 at 50%.
-  In the tasks it leaves open the bound is higher and the plan is often more expensive than that of the search over selections.
+  Over two seeds and 30% and 50% observed (60 Blocks World tasks), the proven tasks go from 44 to 52, with none lost: from 12 to 13 and from 14 to 15 with the seed not used to develop the refinement (seed 0), and from 8 to 11 and from 10 to 13 with seed 1.
+  In six of the eight tasks it leaves open the bound is higher than before, and in four of them it equals the optimal cost while the plan is more expensive.
 
 > Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
 > International Joint Conference on Artificial Intelligence*, 2009.

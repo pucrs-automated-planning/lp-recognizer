@@ -1342,8 +1342,25 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
         # Without prevail conditions the prevail-support constraints say
         # nothing, and the refinement of the selecting program has all that
         # the search over selections has: it then runs alone.
-        refine_share = 0 if any(operator.prevail for operator in task.operators) else 1
-        refine_merges = refine_merges or 4
+        if not any(operator.prevail for operator in task.operators):
+            # A short search over selections first, for the plan it finds.
+            started = time.time()
+            block = options.get('block', 1)
+            first = tolerant_search(task, observations, workdir, skip_penalty,
+                                    max(2.0, quick_share * time_limit), max_selections,
+                                    False, block=1 if block == 'auto' else block)
+            if first.status in ('solved', 'infeasible'):
+                return first
+            second = refine_selection(task, observations, workdir, skip_penalty,
+                                      max(2.0, time_limit - (time.time() - started)),
+                                      prevail_support=False,
+                                      landmarks=options.get('landmarks', False),
+                                      incumbent=first.penalised_cost,
+                                      most_merges=refine_merges or 4)
+            if second.status in ('solved', 'infeasible'):
+                return second
+            return combined(first, second)
+        refine_share = 0
     if refine_share:
         # The search over selections first, for a plan and what it proves, and
         # the refinement of the program with skippable observations for the
