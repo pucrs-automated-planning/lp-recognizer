@@ -179,6 +179,15 @@ class TestTolerant(unittest.TestCase):
     def test_with_coarse_segments_and_merged_variables(self):
         self.check(block=2, static_merges=10, most_merges=2)
 
+    def test_with_refinement_of_the_selecting_program(self):
+        task = chain_task(4)
+        with tempfile.TemporaryDirectory() as workdir:
+            result = segmented.refine_selection(task, ["o1", "o0", "o3"], workdir)
+        self.assertEqual(result.status, 'solved')
+        self.assertEqual(result.plan, ["o0", "o1", "o2", "o3"])
+        self.assertEqual(result.penalised_cost, 6)
+        self.assertEqual(result.lower_bound, 6)
+
     def test_with_landmarks(self):
         self.check(landmarks=True)
 

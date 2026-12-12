@@ -455,6 +455,10 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   With 300 seconds instead of 60 (30% observed, seed 1, 117 tasks), the proven tasks go from 78 to 84 and the tasks with a plan from 105 to 110.
   Four of the six are Gripper tasks, where the merged program needs the time; Blocks World stays at 8 of 15 and Depots at 1 of 12, with bounds that move by one unit at most in all but one task.
   Thus, the bound in those two domains is a limit of the program and not of the time.
+- `--refine-share F` gives the last fraction `F` of the time to `refine_selection`, which refines the program with skippable observations itself: a segment that provably does not sequence is excluded by a constraint that holds whatever observations are kept, so the bound rises over all selections at once.
+  Alone, with 60 seconds, it proves two of the seven Blocks World tasks that the search over selections leaves open at 30% observed (seed 1) and raises the bound to the optimum in a third, and it is no better in the other domains.
+  As a third of a 60-second portfolio it does not pay yet: the proven tasks go from 78 to 73 of 117 at 30% observed (one gained in Blocks World, six lost to the shorter first phase) and stay at 84 at 50% (two gained in Blocks World and one in Depots, three lost).
+  It is off by default, and needs a rule for when the first phase has stalled.
 
 > Miquel Ramírez and Hector Geffner. Plan Recognition as Planning. In *Proceedings of the
 > International Joint Conference on Artificial Intelligence*, 2009.

@@ -1017,7 +1017,8 @@ class SegmentedResult:
     splits: int = 0                 # segments split because of the order of their observations
 
 
-def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars):
+def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars,
+                    otherwise=None):
     """A constraint that excludes a segment that provably does not sequence.
 
     The search showed, looking only at ``attempt.variables``, that no ordering
@@ -1044,6 +1045,8 @@ def conditional_cut(tag, segment, attempt, begin_state, end_state, observed_vars
         if segment > 0 and var not in observed_vars:
             disjunction.add(Expression(
                 {'s%d_%d_%d' % (segment - 1, var, begin_state[var]): -1}, constant=1))
+    if otherwise is not None:
+        disjunction.add(otherwise)      # a further way out, as an expression
     rows.append(format_row('q%s' % tag, disjunction, '>=', 1))
     return rows, binaries
 
@@ -1333,6 +1336,25 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     the time first, and the full program the rest when that proves nothing;
     the better plan and the higher bound of the two are returned.
     """
+    refine_share = options.pop('refine_share', 0)
+    if refine_share:
+        # The search over selections first, for a plan and what it proves, and
+        # the refinement of the program with skippable observations for the
+        # rest of the time, whose bound holds for all selections.
+        started = time.time()
+        landmarks = options.get('landmarks', False)
+        first = recognise_tolerant(task, observations, workdir, skip_penalty,
+                                   (1.0 - refine_share) * time_limit, max_selections,
+                                   prevail_support, quick_share, **options)
+        if first.status in ('solved', 'infeasible'):
+            return first
+        second = refine_selection(task, observations, workdir, skip_penalty,
+                                  max(2.0, time_limit - (time.time() - started)),
+                                  prevail_support=False, landmarks=landmarks,
+                                  incumbent=first.penalised_cost)
+        if second.status in ('solved', 'infeasible'):
+            return second
+        return combined(first, second)
     if options.get('block') == 'auto':
         # One segment for each observation while that program is small enough
         # to build and solve, and coarse segments, refined as needed, beyond.
@@ -1373,6 +1395,121 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     if full.status in ('solved', 'infeasible'):
         return full
     return combined(quick, full)
+
+
+def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.0,
+                     prevail_support=True, max_expansions=20000, max_iterations=500,
+                     explanations=1, landmarks=False, incumbent=None):
+    """Refine the program with skippable observations itself.
+
+    Every observation ends a segment, kept or not, and a skipped one changes
+    nothing. The segments of each solution are sequenced, and a segment that
+    provably does not sequence is excluded by a constraint on that segment
+    alone, which holds whatever observations are kept: only when the
+    observation before the segment changes from kept to skipped, or back, does
+    the constraint let go. So what one choice of observations teaches serves
+    all the others, and the bound of the program rises over all choices at
+    once. The first solution whose segments all sequence is an optimal plan
+    when its solve was.
+    With ``incumbent``, the total of a plan already known, the search
+    stops when its bound reaches that total.
+    """
+    started = time.time()
+    deadline = started + time_limit
+    result = SegmentedResult(status='time-limit', skipped=[])
+    everything = list(range(len(observations)))
+    extra_rows, extra_binaries = [], []
+    if landmarks:
+        extra_rows += landmark_rows(lmcut_landmarks(task), len(observations) + 1, [
+            (task.by_name[name].index, 'k%d' % index)
+            for index, name in enumerate(observations)])
+    effects_of = [{var for _, var, _, _ in task.by_name[name].effects} for name in observations]
+    while result.iterations < max_iterations:
+        result.iterations += 1
+        try:
+            program = build_program(task, observations, max_skipped=len(observations),
+                                    skip_penalty=skip_penalty, extra_rows=extra_rows,
+                                    prevail_support=prevail_support, deadline=deadline)
+        except OutOfTime:
+            break
+        if extra_binaries:
+            lines = [' ' + ' '.join(extra_binaries[position:position + 8])
+                     for position in range(0, len(extra_binaries), 8)]
+            program.text = program.text.replace(
+                '\nGenerals\n', '\n' + '\n'.join(lines) + '\nGenerals\n', 1)
+        remaining = deadline - time.time()
+        if remaining <= 1.0:
+            break
+        solution = solve_program(program, task, workdir, name='refined', deadline=deadline,
+                                 time_limit=remaining)
+        result.solves += 1
+        if solution.status == 'infeasible':
+            result.status = 'infeasible'
+            break
+        if solution.bound is not None:
+            bound = math.ceil(solution.bound - 1e-6) + program.observation_cost
+            if result.lower_bound is None or bound > result.lower_bound:
+                result.lower_bound = bound
+            if incumbent is not None and result.lower_bound >= incumbent:
+                break
+        if solution.counts is None:
+            break
+        kept = set(solution.kept)
+        plan, failures = [], []
+        for segment in range(program.num_segments):
+            begin = task.init if segment == 0 else solution.states[segment - 1]
+            if segment and segment - 1 in kept:
+                begin = task.by_name[observations[segment - 1]].apply(begin)
+            attempt = sequence_segment(task, begin, solution.counts[segment],
+                                       solution.states[segment], max_expansions,
+                                       deadline=deadline)
+            result.expanded += attempt.expanded
+            if attempt.plan is None:
+                failures.append((segment, attempt, begin))
+                continue
+            plan += attempt.plan
+            if segment < len(observations) and segment in kept:
+                plan.append(observations[segment])
+        if not failures:
+            result.plan = plan
+            result.cost = sum(task.by_name[name].cost for name in plan)
+            result.skipped = [index for index in everything if index not in kept]
+            result.penalised_cost = result.cost + skip_penalty * len(result.skipped)
+            result.source = 'segments'
+            proven = (solution.status == 'optimal' or (
+                result.lower_bound is not None and result.penalised_cost <= result.lower_bound))
+            result.status = 'solved' if proven else 'incumbent'
+            if proven:
+                result.lower_bound = result.penalised_cost
+            break
+        added = 0
+        for segment, attempt, begin in failures:
+            end = solution.states[segment]
+            attempts = explain_failure(task, begin, solution.counts[segment], end,
+                                       limit=explanations, deadline=deadline)
+            if not attempts and attempt.exhausted:
+                attempts = [attempt] if attempt.variables is not None else []
+            observed, otherwise = set(), None
+            if segment:
+                # The constraint is for this observation as it is in the solution.
+                name = 'k%d' % (segment - 1)
+                if segment - 1 in kept:
+                    observed = effects_of[segment - 1]
+                    otherwise = Expression({name: -1}, constant=1)
+                else:
+                    otherwise = Expression({name: 1})
+            for number, failed in enumerate(attempts):
+                rows, binaries = conditional_cut(
+                    'r%d_%d_%d' % (result.iterations, segment, number), segment, failed,
+                    begin, end, observed, otherwise)
+                extra_rows += rows
+                extra_binaries += binaries
+                added += 1
+        result.cuts += added
+        if not added:
+            result.status = 'segment-unproven'
+            break
+    return result
 
 
 def combined(first, second):
