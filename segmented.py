@@ -1334,7 +1334,8 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
     the gap on others, and each variant is quick when it is the right one. With
     ``prevail_support='both'`` the program without them gets ``quick_share`` of
     the time first, and the full program the rest when that proves nothing;
-    the better plan and the higher bound of the two are returned.
+    the better plan and the higher bound of the two are returned. When the
+    full program ends early, the program without them gets the time left.
     """
     refine_share = options.pop('refine_share', 0)
     refine_merges = options.pop('refine_merges', 0)
@@ -1420,10 +1421,21 @@ def recognise_tolerant(task, observations, workdir, skip_penalty=2, time_limit=6
         return quick
     full = tolerant_search(task, observations, workdir, skip_penalty,
                            max(2.0, time_limit - (time.time() - started)),
-                           max_selections, True, **options)
+                           max_selections, True, fallback=False, **options)
     if full.status in ('solved', 'infeasible'):
         return full
-    return combined(quick, full)
+    best = combined(quick, full)
+    remaining = time_limit - (time.time() - started)
+    if remaining > 0.1 * time_limit:
+        # The full program ended early, which it does when it is too large to
+        # select anything in its share of the time: the program without
+        # prevail support gets what is left.
+        rest = tolerant_search(task, observations, workdir, skip_penalty, remaining,
+                               max_selections, False, **options)
+        if rest.status in ('solved', 'infeasible'):
+            return rest
+        best = combined(best, rest)
+    return best
 
 
 def refine_selection(task, observations, workdir, skip_penalty=2, time_limit=60.0,
@@ -1633,6 +1645,9 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
     merges = [tuple(m) for m in options.pop('merges', ())]
     static_merges = options.pop('static_merges', 0)
     most_merges = options.pop('most_merges', None)
+    # Without ``fallback`` the search ends when a solve selects nothing in
+    # time, and leaves the rest of the time to the caller.
+    fallback = options.pop('fallback', True)
     if static_merges:
         merges += [pair for pair in coupled_pairs(task, static_merges, most_merges)
                    if pair not in merges]
@@ -1671,7 +1686,7 @@ def tolerant_search(task, observations, workdir, skip_penalty=2, time_limit=60.0
                 status = 'solved'
                 break
         if choice.counts is None:
-            if best is not None:
+            if best is not None or not fallback:
                 break
             kept = []               # no selection in time: fall back to no observations
         else:

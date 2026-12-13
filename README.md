@@ -437,6 +437,7 @@ In short, of what we tried after the table above:
 | refinement of the selecting program for tasks without prevail conditions | `--refine-share auto` | kept: 44 to 52 of 60 in Blocks World, two seeds, none lost |
 | refinement of the selecting program alone | `--refine-share 1 --refine-prevail` | as many proofs (65 against 66 of 102, held-out seed), fewer plans (72 against 90) |
 | LM-cut landmarks of the task | `--landmarks` | higher bounds, no more proofs net |
+| time left by the full program goes to the program without prevail support | always on | kept: 82 proofs against 81 and 107 plans against 105 of 117 (30%, seed 1), none lost; the full program left time unused when it selected no observations in its solve |
 | program without prevail support for the whole limit | `--no-prevail` | 56 proofs against 81 of 117 (30%, seed 1); one proof and three plans gained, in Gripper and Depots |
 | all pairs merged, shared learned merges, greedy first plans, more time, fixed time shares | | not kept |
 
