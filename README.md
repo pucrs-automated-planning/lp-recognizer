@@ -466,6 +466,9 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   On the other six domains at 30% observed it proves 43 of 90 tasks against 69.
   With the prevail-support constraints (`--refine-prevail`) it is close to the search over selections on the seven domains that have prevail conditions: 67 of 102 tasks proven against 70 at 30% observed (seed 1), with two more in Satellite, three fewer in Gripper, where it has no probed merges, and two fewer in Miconic.
   It finds fewer plans, and returns nothing on the largest tasks, where the first solve of the full program does not end in time.
+  Two ways to combine the two on these domains were tried and not kept (seed 1, 30% observed, 102 tasks, 70 proven before).
+  A short search over selections, then the refinement with the probed merges, for tasks under the size limit of the block rule: 72 proven, with four more in Gripper and two in Satellite, two fewer in each of Miconic and Zeno Travel, and no plan in about twelve open tasks that had one.
+  The same with the first solve of the refinement limited to 30% of the time and the search over selections after it when that solve does not end: 61 proven, since the limit is too short in Gripper and the time lost too long in Miconic.
 - `--refine-share auto` changes the method for a task whose operators have no prevail conditions, where the prevail-support constraints say nothing: the search over selections gets the first 15% of the time, for the plan it finds, and the refinement, with four merges, the rest; every other task is solved as before.
   Of the eight domains only Blocks World has such tasks.
   Over two seeds and 30% and 50% observed (60 Blocks World tasks), the proven tasks go from 44 to 52, with none lost: from 12 to 13 and from 14 to 15 with the seed not used to develop the refinement (seed 0), and from 8 to 11 and from 10 to 13 with seed 1.
