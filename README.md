@@ -465,6 +465,7 @@ Two options of `benchmark_scaling.py` change the program on large tasks, and bot
   It runs without the prevail-support constraints, and is weaker than the search over selections in the domains that need them.
   On the other six domains at 30% observed it proves 43 of 90 tasks against 69.
   With the prevail-support constraints (`--refine-prevail`) it is close to the search over selections on the seven domains that have prevail conditions: 67 of 102 tasks proven against 70 at 30% observed (seed 1), with two more in Satellite, three fewer in Gripper, where it has no probed merges, and two fewer in Miconic.
+  With the seed not used to develop it (seed 0) it proves 65 of the 102 tasks against 66 for the search over selections without probed merges, and finds a plan in 72 against 90.
   It finds fewer plans, and returns nothing on the largest tasks, where the first solve of the full program does not end in time.
   Two ways to combine the two on these domains were tried and not kept (seed 1, 30% observed, 102 tasks, 70 proven before).
   A short search over selections, then the refinement with the probed merges, for tasks under the size limit of the block rule: 72 proven, with four more in Gripper and two in Satellite, two fewer in each of Miconic and Zeno Travel, and no plan in about twelve open tasks that had one.
