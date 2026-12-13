@@ -452,7 +452,8 @@ No two methods disagree on an optimal cost.
 The numbers come from one run of all three options on every task.
 Without the flag, the script puts the same table together from the separate runs of each option, and the two agree in every cell but one.
 At 100% and seed 1, the run of all three options does not solve Depots task 8 within the limit.
-The same configuration solves that task in 7 s when run on its own, and the probe selects no merges for it, so the difference is one of timing in the long run and not of the method: the task is solved in the quick phase, which has 9 s, when the machine is not slowed down.
+The same configuration solves that task in 7 s, both on its own and in a second run of the Depots tasks of that cell, and the probe selects no merges for it.
+Thus, the difference is one of timing in the long run and not of the method: the task is solved in the quick phase, which has 9 s.
 
 The details of each follow.
 
