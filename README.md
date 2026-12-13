@@ -439,6 +439,18 @@ In short, of what we tried after the table above:
 | LM-cut landmarks of the task | `--landmarks` | higher bounds, no more proofs net |
 | all pairs merged, shared learned merges, greedy first plans, more time, fixed time shares | | not kept |
 
+With the three kept options together (`analyse_kept.py`; same tasks, seeds, and baselines as the table above):
+
+| observed | segmented, kept options | segmented, before | A* LM-cut | A* operator counting |
+| --- | --- | --- | --- | --- |
+| 30% | 162 | 152 | 140 | 142 |
+| 50% | 179 | 174 | 154 | 161 |
+| 100% | 230 | 214 | 211 | 233 |
+
+The segmented method is ahead of both baselines at 30% and 50% in Gripper, Logistics, Miconic, and Rovers, level in Satellite and Zeno Travel, and behind in Depots and, by less than before, in Blocks World.
+No two methods disagree on an optimal cost.
+The numbers are put together from runs of each option, as the script describes, and not from one run of all three.
+
 The details of each follow.
 
 - `--block N` ends a segment only at every `N`-th observation.
