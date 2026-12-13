@@ -447,7 +447,7 @@ With the three kept options together (`analyse_kept.py`; same tasks, seeds, and 
 | 50% | 179 | 174 | 154 | 161 |
 | 100% | 230 | 214 | 211 | 233 |
 
-The segmented method is ahead of both baselines at 30% and 50% in Gripper, Logistics, Miconic, and Rovers, level in Satellite and Zeno Travel, and behind in Depots and, by less than before, in Blocks World.
+The segmented method is ahead of both baselines at 30% and 50% in Gripper, Logistics, Miconic, and Rovers, within one task of the better baseline in Satellite and Zeno Travel, and behind in Depots and, by less than before, in Blocks World.
 No two methods disagree on an optimal cost.
 The numbers are put together from runs of each option, as the script describes, and not from one run of all three.
 
