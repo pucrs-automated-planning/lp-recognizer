@@ -439,17 +439,19 @@ In short, of what we tried after the table above:
 | LM-cut landmarks of the task | `--landmarks` | higher bounds, no more proofs net |
 | all pairs merged, shared learned merges, greedy first plans, more time, fixed time shares | | not kept |
 
-With the three kept options together (`analyse_kept.py`; same tasks, seeds, and baselines as the table above):
+With the three kept options together in one run (`analyse_kept.py --end-to-end`; same tasks, seeds, and baselines as the table above):
 
 | observed | segmented, kept options | segmented, before | A* LM-cut | A* operator counting |
 | --- | --- | --- | --- | --- |
 | 30% | 162 | 152 | 140 | 142 |
 | 50% | 179 | 174 | 154 | 161 |
-| 100% | 230 | 214 | 211 | 233 |
+| 100% | 229 | 214 | 211 | 233 |
 
 The segmented method is ahead of both baselines at 30% and 50% in Gripper, Logistics, Miconic, and Rovers, within one task of the better baseline in Satellite and Zeno Travel, and behind in Depots and, by less than before, in Blocks World.
 No two methods disagree on an optimal cost.
-The numbers are put together from runs of each option, as the script describes, and not from one run of all three.
+The numbers come from one run of all three options on every task.
+Without the flag, the script puts the same table together from the separate runs of each option, and the two agree in every cell but one.
+At 100% and seed 1, the probed merges lose Depots task 8, which the method without them solves in 6 s, so the probe is not free outside Gripper.
 
 The details of each follow.
 

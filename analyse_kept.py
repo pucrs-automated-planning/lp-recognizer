@@ -9,7 +9,8 @@ domains), rq-* and fin-blocks-* (Blocks World), fin-gripper-* (Gripper), and
 paper-scale* (the baselines and the segmented method of the overnight run).
 It also checks that no two methods disagree on an optimal cost.
 """
-import json,glob,collections
+import json,glob,collections,sys
+END_TO_END='--end-to-end' in sys.argv  # read the kept-* runs of all three options together
 def recs(tag):
     return {(r['domain'],r['task']):r for r in json.load(open('segmented-output/%s.json'%tag))['records'] if not r.get('error')}
 tot=collections.defaultdict(collections.Counter); per=collections.defaultdict(collections.Counter); flags=collections.Counter()
@@ -20,6 +21,7 @@ for L in ('0.3','0.5','1.0'):
         blocks=recs(('rq-o%s-s%s' if L!='1.0' else 'fin-blocks-o%s-s%s')%(L,S))
         new.update(blocks)
         if not (S=='1' and L!='1.0'): new.update(recs('fin-gripper-o%s-s%s'%(L,S)))
+        if END_TO_END: new=recs('kept-o%s-s%s'%(L,S))
         old={}; oc={}
         for p in glob.glob('segmented-output/paper-scale*-o%s-s%s-*.json'%(L,S)):
             for r in json.load(open(p))['records']:
