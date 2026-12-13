@@ -427,7 +427,19 @@ Tasks proven optimal out of 234 (two seeds, 60 s per task, penalty 2), for the s
 
 No two methods disagree on an optimal cost in any of these runs.
 
-Two options of `benchmark_scaling.py` change the program on large tasks, and both are off by default.
+The options of `benchmark_scaling.py` below change the method, and all are off by default.
+In short, of what we tried after the table above:
+
+| change | option | outcome (tasks proven, 60 s) |
+| --- | --- | --- |
+| coarse segments on large tasks | `--block auto` | kept: 214 to 230 of 234 at 100% observed, two seeds |
+| merges chosen by a probe | `--static-merges probe` | kept, small: 75 to 78 of 117 at 30% (held-out seed), all in Gripper |
+| refinement of the selecting program for tasks without prevail conditions | `--refine-share auto` | kept: 44 to 52 of 60 in Blocks World, two seeds, none lost |
+| refinement of the selecting program alone | `--refine-share 1 --refine-prevail` | as many proofs (65 against 66 of 102, held-out seed), fewer plans (72 against 90) |
+| LM-cut landmarks of the task | `--landmarks` | higher bounds, no more proofs net |
+| all pairs merged, shared learned merges, greedy first plans, more time, fixed time shares | | not kept |
+
+The details of each follow.
 
 - `--block N` ends a segment only at every `N`-th observation.
   The other observations are required in their segment by count, without a position, which is a relaxation with a valid bound and a smaller program.
