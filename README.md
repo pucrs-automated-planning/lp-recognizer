@@ -441,17 +441,18 @@ In short, of what we tried after the table above:
 | program without prevail support for the whole limit | `--no-prevail` | 56 proofs against 81 of 117 (30%, seed 1); one proof and three plans gained, in Gripper and Depots |
 | all pairs merged, shared learned merges, greedy first plans, more time, fixed time shares | | not kept |
 
-With the three kept options together in one run (`analyse_kept.py --end-to-end`; same tasks, seeds, and baselines as the table above):
+With the kept options together in one run of the current code (`analyse_kept.py --end-to-end --tag=rest`; same tasks, seeds, and baselines as the table above):
 
 | observed | segmented, kept options | segmented, before | A* LM-cut | A* operator counting |
 | --- | --- | --- | --- | --- |
 | 30% | 162 | 152 | 140 | 142 |
-| 50% | 179 | 174 | 154 | 161 |
+| 50% | 181 | 174 | 154 | 161 |
 | 100% | 229 | 214 | 211 | 233 |
 
 The segmented method is ahead of both baselines at 30% and 50% in Gripper, Logistics, Miconic, and Rovers, within one task of the better baseline in Satellite and Zeno Travel, and behind in Depots and, by less than before, in Blocks World.
 No two methods disagree on an optimal cost.
-The numbers come from one run of all three options on every task.
+The numbers come from one run of all the options on every task, with the time left by the full program reused; the run before that change (`--tag=kept`) gave 162, 179, and 229.
+Depots task 15 at 50% and seed 0 failed to generate in that run and comes from a second run of the Depots tasks of its cell (`rest-o0.5-s0-depot`).
 Without the flag, the script puts the same table together from the separate runs of each option, and the two agree in every cell but one.
 At 100% and seed 1, the run of all three options does not solve Depots task 8 within the limit.
 The same configuration solves that task in 7 s, both on its own and in a second run of the Depots tasks of that cell, and the probe selects no merges for it.
