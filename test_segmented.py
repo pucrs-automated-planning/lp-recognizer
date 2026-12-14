@@ -98,7 +98,7 @@ class TestProgram(unittest.TestCase):
 @unittest.skipUnless(find_cplex(), "the CPLEX interactive optimizer is required")
 class TestRecognise(unittest.TestCase):
 
-    def test_plan_is_certified_optimal(self):
+    def test_plan_is_proven_optimal(self):
         task = chain_task(4)
         with tempfile.TemporaryDirectory() as workdir:
             result = recognise(task, ["o1", "o3"], workdir)
@@ -115,7 +115,7 @@ class TestRecognise(unittest.TestCase):
         self.assertEqual(result.lower_bound, 4)
         self.assertGreater(result.iterations, 1)
 
-    def test_incumbent_from_the_ladder_is_certified(self):
+    def test_incumbent_from_the_ladder_is_proven_optimal(self):
         task = fuel_task()
         with tempfile.TemporaryDirectory() as workdir:
             result = recognise(task, [], workdir)

@@ -29,7 +29,7 @@ Recognition does not need an optimal plan, which allows three shortcuts:
 
 While every constraint added so far is admissible and the master problem is
 solved to optimality, its objective value stays a lower bound on the cost of
-any complying plan, so a plan that meets it is certified optimal.
+any complying plan, so a plan that meets it is optimal.
 """
 
 import heapq

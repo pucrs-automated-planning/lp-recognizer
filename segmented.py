@@ -1074,7 +1074,7 @@ def recognise(task, observations, workdir, time_limit=60.0, solve_limit=None,
     above the bound. With ``fallback``, the first such solution is also handed
     to the relaxation ladder of plan_sequencer, summed over its segments, when
     the repair finds no plan. A plan found either way is kept as the incumbent: the program is then only asked for
-    cheaper solutions, and proving that there is none certifies the incumbent.
+    cheaper solutions, and proving that there is none proves the incumbent optimal.
     The status is 'solved' for a plan proven optimal and 'incumbent' for a
     plan returned without that proof.
 

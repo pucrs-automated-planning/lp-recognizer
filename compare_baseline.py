@@ -4,7 +4,7 @@
 Usage: ./compare_baseline.py segmented-output/<segmented>.json segmented-output/<baseline>.json
 
 The baseline (baseline_compiled.py) gives the exact cost of the cheapest
-complying plan, so every bound, certificate, and infeasibility verdict of the
+complying plan, so every bound, optimality claim, and infeasibility verdict of the
 segmented method can be checked against it.
 """
 
@@ -29,7 +29,7 @@ def main():
             if s.get('cost') is not None and s['cost'] < exact:
                 problems.append(('PLAN BELOW OPTIMUM', key, s['cost'], exact))
             if s['status'] == 'solved' and s['cost'] != exact:
-                problems.append(('CERTIFIED BUT NOT OPTIMAL', key, s['cost'], exact))
+                problems.append(('CLAIMED OPTIMAL BUT NOT OPTIMAL', key, s['cost'], exact))
             if s['status'] == 'infeasible':
                 problems.append(('INFEASIBLE BUT A PLAN EXISTS', key, exact))
         if b['status'] == 'infeasible' and s.get('cost') is not None:
@@ -61,7 +61,7 @@ def main():
         ratios = [s['cost'] / b['cost'] for s, b in group
                   if s['status'] == 'incumbent' and b.get('cost')]
         if ratios:
-            print('  uncertified plans against the optimum (%d): optimal in %d, '
+            print('  plans not proven optimal against the optimum (%d): optimal in %d, '
                   'median ratio %.2f, max %.2f'
                   % (len(ratios), sum(1 for x in ratios if x <= 1 + 1e-9),
                      statistics.median(ratios), max(ratios)))

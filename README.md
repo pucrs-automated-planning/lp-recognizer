@@ -182,7 +182,7 @@ reported so an LP-derived plan can be told from a fallback:
 | 3 | `all-operators` | every grounded operator; the LP only guides the search |
 
 Because `h_c` lower-bounds the cost of any observation-respecting plan, a plan whose cost equals
-`h_c` is a certified optimal explanation whichever rung produced it; the record reports this as
+`h_c` is an optimal explanation whichever rung produced it; the record reports this as
 `certified_optimal`. The record also asserts `cost >= h_c`, which must hold — a cheaper plan would
 mean the LP or the sequencer is wrong.
 
@@ -266,7 +266,7 @@ When a segment does not sequence, the program is refined and solved again:
 - **Merge.** When the explanation has several variables, their joint value gets its own net-change constraints in every segment, in the manner of the dynamic merges of Bonet and van den Briel. This removes all solutions that order two operators one way on one variable and the other way on another.
 
 Three primal heuristics give a plan when the segments do not sequence, in this order: following the solution segment by segment with any operator allowed, the relaxation ladder on the counts summed over the segments, and chaining the observations greedily when the program returned no solution in time.
-The best plan is kept as an *incumbent*: the program is then only asked for cheaper solutions, and proving that there is none certifies the incumbent.
+The best plan is kept as an *incumbent*: the program is then only asked for cheaper solutions, and proving that there is none proves the incumbent optimal.
 Loops are cut out of a plan that is returned without that proof.
 
 The record reports the outcome in `segmented_outcome`:
@@ -297,7 +297,7 @@ Every plan produced by either method was VAL-valid, contained the observations i
 
 With `--method ladder` and 200,000 expansions per rung:
 
-| data set | tasks | plan found | at rung 0 | certified optimal |
+| data set | tasks | plan found | at rung 0 | proven optimal |
 | --- | --- | --- | --- | --- |
 | optimal | 1,911 | 100% | 51% | 58% |
 | suboptimal | 1,911 | 100% | 46% | 52% |
@@ -325,7 +325,7 @@ A noisy observation that names an operator Fast Downward prunes as unreachable i
 `compare_methods.py` solves the integer program once per task and starts each method from the same counts; `analyse_comparison.py` produces the tables.
 Each repair strategy had 10 s per task and 20,000 expansions per attempt.
 
-| method | plan found, clean | plan found, noisy | certified optimal, clean | certified optimal, noisy | median time when solved |
+| method | plan found, clean | plan found, noisy | proven optimal, clean | proven optimal, noisy | median time when solved |
 | --- | --- | --- | --- | --- | --- |
 | `ladder` | 100.0% | 86.3% | 55.2% | 16.7% | 7 ms |
 | `opsearch --repair full` | 82.0% | 27.8% | 79.1% | 26.8% | 1 ms |
@@ -338,7 +338,7 @@ Times exclude the first solve of the integer program (median 0.2 s).
 
 - **Coverage.** No repair strategy solves a task the ladder does not, and each loses many, most of them with noise.
 - **Plan cost.** Where both find a plan, `full` is cheaper than the ladder in 814 tasks and costlier in 2. `focused` is costlier more often than cheaper (1,114 against 627), and `local` is worse.
-- **Certificates.** `full` certifies 4,206 of its 4,359 plans, 1,008 of them at a cost above `h_c`, which the ladder cannot certify.
+- **Optimality.** `full` proves 4,206 of its 4,359 plans optimal, 1,008 of them at a cost above `h_c`, which the ladder cannot prove optimal.
 - **Runtime.** The repair loop fails because of the integer program, not the search: on failed tasks `full` spends 9.5 of its 10 s solving it, and a median of 38 iterations grows the counts by about 10%. A budget of 60 s recovered 26 of 120 sampled failures.
 
 So the repair loop does not replace the ladder, and `hybrid` is the way to use it.
@@ -346,7 +346,7 @@ So the repair loop does not replace the ladder, and `hybrid` is the way to use i
 
 `--method segmented` was measured on all 8,232 tasks with a limit of 30 s per task and one process (4.4 hours in total):
 
-| method | plan found, clean | plan found, noisy | certified optimal, clean | certified optimal, noisy |
+| method | plan found, clean | plan found, noisy | proven optimal, clean | proven optimal, noisy |
 | --- | --- | --- | --- | --- |
 | `segmented` | 100.0% | 94.6% | 98.1% | 87.8% |
 | `ladder` | 100.0% | 86.3% | 55.2% | 16.7% |
@@ -355,11 +355,11 @@ So the repair loop does not replace the ladder, and `hybrid` is the way to use i
 - **Coverage.** `segmented` finds a plan in 364 tasks where the ladder does not, and misses one that the ladder finds.
   Of the 239 noisy tasks without a plan, 207 have an infeasible program, which proves that no plan contains those observations in order; 32 end at the time limit.
 - **Plan cost.** Where both find a plan, `segmented` is cheaper than the ladder in 2,479 tasks and costlier in 50.
-- **Certificates.** The bound exceeds `h_c` in 59% of the tasks, by 3.7 on average, which is what lets the method certify plans that cost more than `h_c`.
+- **Optimality.** The bound exceeds `h_c` in 59% of the tasks, by 3.7 on average, which is what lets the method prove plans optimal that cost more than `h_c`.
   371 plans come without the proof, at a median of 1.2 times the bound; 74 of them cost more than twice the bound.
 - **Runtime.** The median is 0.28 s and the mean 1.8 s when a plan is returned.
 - **Consistency.** Every plan passes VAL and contains the observations in order, and no bound exceeds the cost of a plan known from another method.
-- **Open cases.** `dwr` (61.9% certified) and `sokoban` (60.9% certified, 73.2% with a plan) have long segments, where the program is slow to solve; the other ten domains are certified in at least 95.5% of their tasks.
+- **Open cases.** `dwr` (61.9% proven optimal) and `sokoban` (60.9% proven optimal, 73.2% with a plan) have long segments, where the program is slow to solve; the other ten domains have at least 95.5% of their tasks proven optimal.
 
 ```bash
 ./benchmark_segmented.py ../goal-plan-recognition-dataset full --time-limit 30
@@ -403,7 +403,7 @@ So it helps somewhat on ferry, not at all on blocks-world, and costs infeasibili
 instances either way. The default is therefore `h_obs=0`, and the figures reported above were
 measured at that setting. Individual instances can shift a long way -- on
 `ferry_p00_hyp-1_50_1`, `h_obs=0` gives `h_c = 16` and needs a fallback while `h_obs=1` gives
-`h_c = 19` and sequences at rung 0 as a certified optimal explanation -- so it is worth trying
+`h_c = 19` and sequences at rung 0 as an optimal explanation -- so it is worth trying
 per domain rather than assuming.
 
 #### Noisy observations and larger tasks

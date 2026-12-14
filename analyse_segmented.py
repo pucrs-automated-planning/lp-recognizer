@@ -75,7 +75,7 @@ def main():
         print('\n%s: %d tasks' % (title, n))
         print('  plan found        segmented %5.1f%%   ladder %5.1f%%   opsearch-full %5.1f%%'
               % (pct(len(seg), n), pct(len(lad), n), pct(len(ful), n)))
-        print('  certified optimal segmented %5.1f%%   ladder %5.1f%%   opsearch-full %5.1f%%'
+        print('  proven optimal segmented    %5.1f%%   ladder %5.1f%%   opsearch-full %5.1f%%'
               % (pct(len(cert), n),
                  pct(sum(1 for g in lad if g['ladder'].get('certified_optimal')), n),
                  pct(sum(1 for g in ful if g['full'].get('certified_optimal')), n)))

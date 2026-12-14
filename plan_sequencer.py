@@ -44,7 +44,7 @@ RUNG_NAMES = {
 }
 
 # Weight on the goal-distance estimate. The search is deliberately greedy: any
-# valid plan is acceptable, and h_c already certifies optimality when it is met.
+# valid plan is acceptable, and a plan that meets h_c is optimal.
 HEURISTIC_WEIGHT = 3
 
 # Priority penalty per applied operator the LP did not select. It only matters

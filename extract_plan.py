@@ -442,7 +442,7 @@ def parse_arguments(argv):
                         choices=sorted(REPAIR_STRATEGIES),
                         help="repair strategy of opsearch and hybrid: 'full' "
                              "(admissible constraints, optimal master; can "
-                             "certify optimality), 'focused' and 'first' "
+                             "prove optimality), 'focused' and 'first' "
                              "(stronger constraints, approximate master), or "
                              "'local' (no master)")
     parser.add_argument('--repair-time', type=float, default=10.0,
